@@ -1,0 +1,319 @@
+"""Teams MCP connector: Claude sessions talk to coworkers on Teams as claude@popcre.com.
+
+See plan_teams-mcp.md for the design. Routes:
+  /mcp                 Streamable HTTP MCP (bearer)
+  /healthz             public liveness
+  /wait/{ref}          long-poll for a reply (per-ask X-Wait-Key, no bearer)
+  /admin/login/start   start device-code sign-in (bearer)
+  /admin/login/status  sign-in state (bearer)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hmac
+import html
+import json
+import logging
+import os
+import time
+from dataclasses import dataclass
+
+import uvicorn
+from fastmcp import FastMCP
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Mount, Route
+
+from teams_mcp.graph import GraphClient, NotSignedIn
+from teams_mcp.routing import Incoming, route, text_from_html
+from teams_mcp.routing import Route as RouteResult
+from teams_mcp.store import Store, now_iso
+
+log = logging.getLogger("teams-mcp")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+POLL_SECONDS = 15
+MAX_WAIT = 50
+
+
+@dataclass
+class Config:
+    bearer: str
+    tenant_id: str
+    client_id: str
+    allowed_upn: str
+    own_user_id: str
+    data_dir: str
+    public_url: str
+    test_mode: bool
+
+    @classmethod
+    def from_env(cls) -> "Config":
+        e = os.environ.get
+        return cls(
+            bearer=e("MCP_BEARER_TOKEN", ""),
+            tenant_id=e("TENANT_ID", "1caeb1c0-a087-4cb9-b046-a5e22404f971"),
+            client_id=e("CLIENT_ID", "4d200dd5-f0ee-44d8-bd9c-faf4b8305acb"),
+            allowed_upn=e("ALLOWED_UPN", "claude@popcre.com"),
+            own_user_id=e("OWN_USER_ID", "dd219b13-9a78-467b-bc17-5ca847764975"),
+            data_dir=e("DATA_DIR", "/data"),
+            public_url=e("PUBLIC_URL", "https://teams-mcp.designflow.app").rstrip("/"),
+            test_mode=e("MCP_TEST_MODE", "") == "1",
+        )
+
+
+class BearerAuth(BaseHTTPMiddleware):
+    def __init__(self, app, token: str):
+        super().__init__(app)
+        self.token = token
+
+    async def dispatch(self, request: Request, call_next):
+        p = request.url.path
+        if p == "/healthz" or p.startswith("/wait/"):
+            return await call_next(request)
+        auth = request.headers.get("authorization", "")
+        given = auth[7:] if auth.startswith("Bearer ") else ""
+        if not self.token or not hmac.compare_digest(given.encode(), self.token.encode()):
+            return JSONResponse({"error": "unauthorized"}, status_code=401,
+                                headers={"WWW-Authenticate": 'Bearer realm="teams-mcp"'})
+        return await call_next(request)
+
+
+def to_incoming(m: dict, chat_id: str) -> Incoming:
+    sender = ((m.get("from") or {}).get("user") or {})
+    quoted = tuple(a.get("id", "") for a in (m.get("attachments") or []) if a.get("contentType") == "messageReference")
+    return Incoming(
+        message_id=m["id"], chat_id=chat_id, sender_id=sender.get("id", ""),
+        created=m.get("createdDateTime", ""), text=text_from_html((m.get("body") or {}).get("content", "")),
+        quoted_ids=quoted,
+    )
+
+
+class Connector:
+    def __init__(self, cfg: Config, graph: GraphClient | None = None, store: Store | None = None):
+        self.cfg = cfg
+        os.makedirs(cfg.data_dir, exist_ok=True)
+        self.store = store or Store(os.path.join(cfg.data_dir, "teams.db"))
+        self.graph = graph or GraphClient(cfg.tenant_id, cfg.client_id,
+                                          os.path.join(cfg.data_dir, "msal_cache.json"), cfg.allowed_upn)
+        self.last_poll: dict = {}
+
+    # ---- polling and routing ------------------------------------------------
+    async def poll_once(self) -> None:
+        self.store.expire_old()
+        for chat_id in self.store.open_chat_ids():
+            msgs = await self.graph.messages(chat_id)
+            for m in sorted(msgs, key=lambda x: x.get("createdDateTime", "")):
+                if m.get("messageType") != "message" or self.store.seen(m["id"]):
+                    continue
+                inc = to_incoming(m, chat_id)
+                r = route(inc, self.store.asks_for_chat(chat_id), self.cfg.own_user_id)
+                name = (((m.get("from") or {}).get("user") or {}).get("displayName"))
+                self.store.record_message(inc, name, r)
+                log.info("routed message chat=%s kind=%s ref=%s", chat_id[-8:], r.kind, r.ref)
+                if r.kind == "ambiguous":
+                    await self._clarify(chat_id, r.candidates)
+        self.last_poll = {"at": now_iso(), "ok": True}
+
+    async def _clarify(self, chat_id: str, refs: tuple[str, ...]) -> None:
+        lines = []
+        for ref in refs:
+            a = self.store.get_ask(ref)
+            snippet = html.escape(a["text"][:80] + ("…" if len(a["text"]) > 80 else ""))
+            lines.append(f"<li>[{ref}] {snippet}</li>")
+        body = ("<p>I have more than one open question for you, so I'm not sure which one that answers. "
+                "Please reply to the question you mean (or include its tag):</p><ul>" + "".join(lines) + "</ul>")
+        sent = await self.graph.send(chat_id, body)
+        # Our own clarification is never routed.
+        self.store.record_message(Incoming(sent.get("id", f"clar-{time.time()}"), chat_id, self.cfg.own_user_id,
+                                           sent.get("createdDateTime", now_iso()), "clarification", ()),
+                                  "Claude", RouteResult("own"))
+
+    async def poll_forever(self) -> None:
+        while True:
+            try:
+                await self.poll_once()
+            except NotSignedIn as e:
+                self.last_poll = {"at": now_iso(), "ok": False, "error": str(e)}
+            except Exception as e:  # keep polling; surface the error in account_status
+                log.exception("poll failed")
+                self.last_poll = {"at": now_iso(), "ok": False, "error": str(e)[:300]}
+            await asyncio.sleep(POLL_SECONDS)
+
+    async def wait(self, ref: str, timeout: float) -> dict:
+        deadline = time.monotonic() + max(0.0, min(timeout, MAX_WAIT))
+        while True:
+            replies = self.store.replies(ref)
+            if replies:
+                return {"status": "answered", "ref": ref, "replies": replies}
+            if time.monotonic() >= deadline:
+                ask = self.store.get_ask(ref)
+                return {"status": "waiting" if ask["status"] == "open" else ask["status"], "ref": ref}
+            await asyncio.sleep(2)
+
+    def wake_command(self, ref: str, key: str) -> str:
+        url = f"{self.cfg.public_url}/wait/{ref}?timeout={MAX_WAIT}"
+        return (f"for i in $(seq 30); do r=$(curl -s -m 70 -H 'X-Wait-Key: {key}' '{url}'); "
+                f"case \"$r\" in *'\"answered\"'*) echo \"$r\"; exit 0;; esac; sleep 1; done; "
+                f"echo 'no reply to {ref} after ~25 min; rerun to keep waiting'; exit 2")
+
+
+def build_mcp(conn: Connector) -> FastMCP:
+    mcp = FastMCP(
+        "teams",
+        instructions=(
+            "Microsoft Teams as the dedicated account claude@popcre.com ('Claude (AI assistant)'). "
+            "To ask a coworker something: search_people -> send_message (pass your session name as asker). "
+            "send_message returns a [Q-XXXX] ref and a wake_command: run wake_command with the Bash tool "
+            "in the background (run_in_background) so you are woken when the person replies; or call "
+            "wait_for_reply for a short in-turn wait. Replies are routed to the asking session by Teams "
+            "reply/quote, tag, or single open question; ambiguous replies trigger a clarification to the person."
+        ),
+    )
+
+    @mcp.tool
+    async def account_status() -> dict:
+        """Who the connector is signed in as, and the last reply-poll result."""
+        acc = conn.graph.account()
+        return {"signed_in_as": acc.get("username") if acc else None,
+                "login": conn.graph.login_state, "last_poll": conn.last_poll}
+
+    @mcp.tool
+    async def search_people(query: str) -> list[dict]:
+        """Find coworkers by name or email. Returns id, displayName, mail, jobTitle."""
+        return await conn.graph.search_people(query)
+
+    @mcp.tool
+    async def list_chats() -> list[dict]:
+        """Recent chats of claude@popcre.com with their members."""
+        out = []
+        for c in await conn.graph.list_chats():
+            out.append({"chat_id": c["id"], "type": c.get("chatType"), "topic": c.get("topic"),
+                        "members": [m.get("displayName") for m in c.get("members", [])]})
+        return out
+
+    @mcp.tool
+    async def create_chat(user_id: str) -> dict:
+        """Create (or reuse) the 1:1 chat between claude@popcre.com and the given user id."""
+        c = await conn.graph.create_one_on_one(conn.cfg.own_user_id, user_id)
+        return {"chat_id": c["id"]}
+
+    @mcp.tool
+    async def send_message(text: str, asker: str, user_id: str | None = None, chat_id: str | None = None) -> dict:
+        """Send a question as claude@popcre.com. Give user_id (1:1 chat is created/reused) or chat_id.
+        asker = your session name, recorded in the ask log. The message is prefixed with a [Q-XXXX] tag.
+        Returns ref, wait_key and wake_command (run it in the background to be woken by the reply)."""
+        if not (user_id or chat_id):
+            raise ValueError("give user_id or chat_id")
+        if user_id and not chat_id:
+            chat_id = (await conn.graph.create_one_on_one(conn.cfg.own_user_id, user_id))["id"]
+        recipient_id, recipient_name = user_id, None
+        if not recipient_id:
+            for c in await conn.graph.list_chats(50):
+                if c["id"] == chat_id:
+                    others = [m for m in c.get("members", []) if m.get("userId") != conn.cfg.own_user_id]
+                    if len(others) == 1:
+                        recipient_id, recipient_name = others[0].get("userId"), others[0].get("displayName")
+        ref = conn.store.new_ref()
+        body = f"<p>[{ref}] {html.escape(text).replace(chr(10), '<br>')}</p>"
+        sent = await conn.graph.send(chat_id, body)
+        key = conn.store.add_ask(ref, asker, chat_id, sent["id"], recipient_id or "", recipient_name, text,
+                                 sent.get("createdDateTime", now_iso()))
+        # Our own outgoing message is never routed.
+        conn.store.record_message(to_incoming(sent, chat_id), "Claude", RouteResult("own"))
+        return {"ref": ref, "chat_id": chat_id, "wait_key": key, "wake_command": conn.wake_command(ref, key)}
+
+    @mcp.tool
+    async def read_messages(chat_id: str, limit: int = 20) -> list[dict]:
+        """Latest messages in a chat (newest first), plain text, with quoted message ids."""
+        out = []
+        for m in await conn.graph.messages(chat_id, min(max(limit, 1), 50)):
+            if m.get("messageType") != "message":
+                continue
+            inc = to_incoming(m, chat_id)
+            out.append({"message_id": inc.message_id, "from": ((m.get("from") or {}).get("user") or {}).get("displayName"),
+                        "created": inc.created, "text": inc.text, "quotes": list(inc.quoted_ids)})
+        return out
+
+    @mcp.tool
+    async def get_replies(ref: str) -> dict:
+        """Replies routed to one ask, plus its status."""
+        ask = conn.store.get_ask(ref)
+        if not ask:
+            raise ValueError("unknown ref")
+        return {"ref": ref, "status": ask["status"], "asker": ask["asker"], "replies": conn.store.replies(ref)}
+
+    @mcp.tool
+    async def wait_for_reply(ref: str, timeout_seconds: int = 45) -> dict:
+        """Block up to 50 s for a reply to ref. For longer waits run the wake_command in the background."""
+        if not conn.store.get_ask(ref):
+            raise ValueError("unknown ref")
+        return await conn.wait(ref, timeout_seconds)
+
+    @mcp.tool
+    async def list_asks(asker: str | None = None) -> list[dict]:
+        """The ask log: which session asked whom what, and status."""
+        return conn.store.list_asks(asker)
+
+    return mcp
+
+
+def create_app(cfg: Config | None = None, conn: Connector | None = None, start_poller: bool = True) -> Starlette:
+    cfg = cfg or Config.from_env()
+    if not cfg.bearer and not cfg.test_mode:
+        raise RuntimeError("MCP_BEARER_TOKEN is required")
+    conn = conn or Connector(cfg)
+    mcp_app = build_mcp(conn).http_app(stateless_http=True, transport="http", path="/mcp")
+
+    async def healthz(_: Request):
+        return JSONResponse({"ok": True})
+
+    async def wait_route(request: Request):
+        ref = request.path_params["ref"]
+        ask = conn.store.get_ask(ref)
+        given = request.headers.get("x-wait-key", "")
+        if not ask or not hmac.compare_digest(given.encode(), ask["wait_key"].encode()):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        try:
+            timeout = float(request.query_params.get("timeout", MAX_WAIT))
+        except ValueError:
+            timeout = MAX_WAIT
+        return JSONResponse(await conn.wait(ref, timeout))
+
+    async def login_start(_: Request):
+        return JSONResponse(await asyncio.to_thread(conn.graph.start_device_login))
+
+    async def login_status(_: Request):
+        acc = conn.graph.account()
+        return JSONResponse({"login": conn.graph.login_state, "signed_in_as": acc.get("username") if acc else None})
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        async with mcp_app.lifespan(app):
+            task = asyncio.create_task(conn.poll_forever()) if start_poller else None
+            try:
+                yield
+            finally:
+                if task:
+                    task.cancel()
+
+    return Starlette(
+        routes=[
+            Route("/healthz", healthz),
+            Route("/wait/{ref}", wait_route),
+            Route("/admin/login/start", login_start, methods=["POST"]),
+            Route("/admin/login/status", login_status),
+            Mount("/", app=mcp_app),
+        ],
+        middleware=[Middleware(BearerAuth, token=cfg.bearer)],
+        lifespan=lifespan,
+    )
+
+
+if __name__ == "__main__":
+    uvicorn.run(create_app(), host="0.0.0.0", port=int(os.environ.get("PORT", "8765")), log_level="info")
