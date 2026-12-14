@@ -79,6 +79,14 @@ class Store:
             self._db.commit()
             return cur.rowcount
 
+    def close_ask(self, ref: str) -> str | None:
+        """Close an open ask. Returns the resulting status, or None if the ref is unknown."""
+        with self._lock:
+            self._db.execute("UPDATE asks SET status='closed' WHERE ref=? AND status='open'", (ref,))
+            self._db.commit()
+            row = self._db.execute("SELECT status FROM asks WHERE ref=?", (ref,)).fetchone()
+        return row[0] if row else None
+
     def seen(self, message_id: str) -> bool:
         with self._lock:
             return self._db.execute("SELECT 1 FROM messages WHERE message_id=?", (message_id,)).fetchone() is not None

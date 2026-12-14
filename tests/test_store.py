@@ -20,3 +20,14 @@ def test_expiry(tmp_path):
     assert s.expire_old(datetime(2026, 1, 20, tzinfo=timezone.utc)) == 1
     assert s.get_ask("Q-AAAA")["status"] == "expired"
     assert s.open_chat_ids() == []
+
+
+def test_close_ask_status_rules(tmp_path):
+    s = Store(str(tmp_path / "t.db"))
+    s.add_ask("Q-AAAA", "a", "c1", "m1", "p", None, "q", "2026-01-01T00:00:00Z")
+    s.add_ask("Q-BBBB", "a", "c1", "m2", "p", None, "q", "2026-01-01T00:00:00Z")
+    s.record_message(Incoming("r", "c1", "p", "2026-01-02T00:00:00Z", "y", ()), "Pat", Route("tag", "Q-BBBB"))
+    assert s.close_ask("Q-AAAA") == "closed"
+    assert s.close_ask("Q-BBBB") == "answered"
+    assert s.close_ask("Q-NONE") is None
+    assert s.open_chat_ids() == []
