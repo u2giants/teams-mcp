@@ -14,13 +14,13 @@ Tracking issue: see STATUS row 0.
 
 | # | Step | State | Evidence |
 |---|------|-------|----------|
-| 0 | Repo `u2giants/teams-mcp` + tracking issue | ⬜ open | |
-| 1 | Entra app registration (public client, delegated scopes, admin consent for claude@ only, assignment required) | ⬜ open | |
-| 2 | Server code + unit tests | ⬜ open | |
-| 3 | CI: test → GHCR image → Coolify deploy | ⬜ open | |
-| 4 | Coolify app `teams-mcp` + DNS `teams-mcp.designflow.app` + bearer token in 1Password | ⬜ open | |
+| 0 | Repo `u2giants/teams-mcp` + tracking issue | ✅ 2026-12-13 | https://github.com/u2giants/teams-mcp/issues/1 |
+| 1 | Entra app registration (public client, delegated scopes, admin consent for claude@ only, assignment required) | ✅ 2026-12-13 | ids in docs/operations.md; re-check: `az rest -m get -u "https://graph.microsoft.com/v1.0/oauth2PermissionGrants?$filter=clientId eq '0eaafed2-9448-432c-ac6f-2096a578cf4e'"` |
+| 2 | Server code + unit tests | ✅ 2026-12-13 | commit fdfe2f0; `uv run pytest -q` (17 passed) |
+| 3 | CI: test → GHCR image → Coolify deploy | ✅ 2026-12-13 | run 49203084975; deploy step active via vars.COOLIFY_APP_UUID |
+| 4 | Coolify app `teams-mcp` + DNS `teams-mcp.designflow.app` + bearer token in 1Password | ✅ 2026-12-13 | `curl https://teams-mcp.designflow.app/healthz` → ok; unauthenticated POST /mcp → 401 |
 | 5 | One-time delegated sign-in (device code) as claude@popcre.com | ⬜ open | |
-| 6 | Connector added to Claude Code on edge-dev4; dotfiles catalog entry in popcre/ai-devops | ⬜ open | |
+| 6 | Connector added to Claude Code on edge-dev4; dotfiles catalog entry in popcre/ai-devops | 🟨 partial | edge-dev4 `~/.claude.json` + mcp.env done, launcher connects; PR https://github.com/popcre/ai-devops/pull/3511 open |
 | 7 | Live proof: test message to Albert only, his reply wakes the asking session | ⬜ open | |
 | 8 | Undo + design on the issue; portable memory fact | ⬜ open | |
 
@@ -77,7 +77,7 @@ NOT in this plan:
 
 ## 5. Current state
 
-Nothing existed before 2026-12-14 except the account and licence. See STATUS.
+See STATUS and [docs/operations.md](docs/operations.md) for every live id. Gotchas found while building: Coolify ignores `-v` in `custom_docker_run_options` for dockerimage apps (use `POST /applications/{uuid}/storages`); the client launcher's DPAPI secret cache must be deleted after adding a new `op://` reference to `mcp.env`, or the launcher sends an empty bearer (401); `op` CLI hangs unless stdin is `/dev/null`.
 
 ## 6. Key findings
 
