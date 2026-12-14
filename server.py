@@ -156,6 +156,41 @@ class Connector:
                 return {"status": "waiting" if ask["status"] == "open" else ask["status"], "ref": ref}
             await asyncio.sleep(2)
 
+    async def send(self, text: str, asker: str, user_id: str | None = None, chat_id: str | None = None,
+                   expect_reply: bool = True) -> dict:
+        if not (user_id or chat_id):
+            raise ValueError("give user_id or chat_id")
+        if user_id and not chat_id:
+            chat_id = (await self.graph.create_one_on_one(self.cfg.own_user_id, user_id))["id"]
+        esc = html.escape(text).replace(chr(10), "<br>")
+        if not expect_reply:
+            sent = await self.graph.send(chat_id, f"<p>{esc}</p>")
+            # Notification only: recorded as our own message, no ask is opened.
+            self.store.record_message(to_incoming(sent, chat_id), "Claude", RouteResult("own"))
+            return {"ref": None, "chat_id": chat_id, "expect_reply": False,
+                    "note": "notification only; no ask opened"}
+        recipient_id, recipient_name = user_id, None
+        if not recipient_id:
+            for c in await self.graph.list_chats(50):
+                if c["id"] == chat_id:
+                    others = [m for m in c.get("members", []) if m.get("userId") != self.cfg.own_user_id]
+                    if len(others) == 1:
+                        recipient_id, recipient_name = others[0].get("userId"), others[0].get("displayName")
+        ref = self.store.new_ref()
+        sent = await self.graph.send(chat_id, f"<p>[{ref}] {esc}</p>")
+        key = self.store.add_ask(ref, asker, chat_id, sent["id"], recipient_id or "", recipient_name, text,
+                                 sent.get("createdDateTime", now_iso()))
+        # Our own outgoing message is never routed.
+        self.store.record_message(to_incoming(sent, chat_id), "Claude", RouteResult("own"))
+        return {"ref": ref, "chat_id": chat_id, "expect_reply": True, "wait_key": key,
+                "wake_command": self.wake_command(ref, key)}
+
+    def close_ask(self, ref: str) -> dict:
+        status = self.store.close_ask(ref)
+        if status is None:
+            raise ValueError("unknown ref")
+        return {"ref": ref, "status": status}
+
     def wake_command(self, ref: str, key: str) -> str:
         url = f"{self.cfg.public_url}/wait/{ref}?timeout={MAX_WAIT}"
         return (f"for i in $(seq 30); do r=$(curl -s -m 70 -H 'X-Wait-Key: {key}' '{url}'); "
@@ -204,29 +239,20 @@ def build_mcp(conn: Connector) -> FastMCP:
         return {"chat_id": c["id"]}
 
     @mcp.tool
-    async def send_message(text: str, asker: str, user_id: str | None = None, chat_id: str | None = None) -> dict:
-        """Send a question as claude@popcre.com. Give user_id (1:1 chat is created/reused) or chat_id.
-        asker = your session name, recorded in the ask log. The message is prefixed with a [Q-XXXX] tag.
-        Returns ref, wait_key and wake_command (run it in the background to be woken by the reply)."""
-        if not (user_id or chat_id):
-            raise ValueError("give user_id or chat_id")
-        if user_id and not chat_id:
-            chat_id = (await conn.graph.create_one_on_one(conn.cfg.own_user_id, user_id))["id"]
-        recipient_id, recipient_name = user_id, None
-        if not recipient_id:
-            for c in await conn.graph.list_chats(50):
-                if c["id"] == chat_id:
-                    others = [m for m in c.get("members", []) if m.get("userId") != conn.cfg.own_user_id]
-                    if len(others) == 1:
-                        recipient_id, recipient_name = others[0].get("userId"), others[0].get("displayName")
-        ref = conn.store.new_ref()
-        body = f"<p>[{ref}] {html.escape(text).replace(chr(10), '<br>')}</p>"
-        sent = await conn.graph.send(chat_id, body)
-        key = conn.store.add_ask(ref, asker, chat_id, sent["id"], recipient_id or "", recipient_name, text,
-                                 sent.get("createdDateTime", now_iso()))
-        # Our own outgoing message is never routed.
-        conn.store.record_message(to_incoming(sent, chat_id), "Claude", RouteResult("own"))
-        return {"ref": ref, "chat_id": chat_id, "wait_key": key, "wake_command": conn.wake_command(ref, key)}
+    async def send_message(text: str, asker: str, user_id: str | None = None, chat_id: str | None = None,
+                           expect_reply: bool = True) -> dict:
+        """Send a message as claude@popcre.com. Give user_id (1:1 chat is created/reused) or chat_id.
+        asker = your session name, recorded in the ask log.
+        expect_reply=true (default): opens an ask; the message is prefixed with a [Q-XXXX] tag and the
+        result has ref, wait_key and wake_command (run it in the background to be woken by the reply).
+        expect_reply=false: notification only; no ask, no tag, no ref, so a later reply is never routed to it."""
+        return await conn.send(text, asker, user_id, chat_id, expect_reply)
+
+    @mcp.tool
+    async def close_ask(ref: str) -> dict:
+        """Close an open ask by its ref (e.g. Q-ABCD) so later replies are no longer routed to it.
+        Answered or expired asks are left unchanged; the current status is returned."""
+        return conn.close_ask(ref)
 
     @mcp.tool
     async def read_messages(chat_id: str, limit: int = 20) -> list[dict]:

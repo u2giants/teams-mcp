@@ -32,6 +32,8 @@ Display name of claude@popcre.com: "Albert's Claude" (renamed 2026-12-13 at Albe
 3. Run `wake_command` with the Bash tool, `run_in_background: true`. It exits with the
    reply JSON as soon as one is routed (polls every ≤ 50 s, gives up after ~25 min with exit 2;
    rerun to keep waiting). Claude Code then re-invokes the session.
+3a. Notification only (no reply wanted): `send_message(..., expect_reply=false)` opens no ask and returns `ref: null`.
+    Close a stale open ask with `close_ask(ref)` (status becomes `closed`; answered/expired asks are untouched).
 4. Short in-turn wait: `wait_for_reply(ref)` (≤ 50 s). History: `get_replies`, `list_asks`.
 
 Routing: Teams reply/quote → tag `[Q-XXXX]` in the text → the only open question to that
