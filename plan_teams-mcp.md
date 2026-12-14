@@ -19,10 +19,10 @@ Tracking issue: see STATUS row 0.
 | 2 | Server code + unit tests | ✅ 2026-12-13 | commit fdfe2f0; `uv run pytest -q` (17 passed) |
 | 3 | CI: test → GHCR image → Coolify deploy | ✅ 2026-12-13 | run 49203084975; deploy step active via vars.COOLIFY_APP_UUID |
 | 4 | Coolify app `teams-mcp` + DNS `teams-mcp.designflow.app` + bearer token in 1Password | ✅ 2026-12-13 | `curl https://teams-mcp.designflow.app/healthz` → ok; unauthenticated POST /mcp → 401 |
-| 5 | One-time delegated sign-in (device code) as claude@popcre.com | ⬜ open | |
-| 6 | Connector added to Claude Code on edge-dev4; dotfiles catalog entry in popcre/ai-devops | 🟨 partial | edge-dev4 `~/.claude.json` + mcp.env done, launcher connects; PR https://github.com/popcre/ai-devops/pull/3511 open |
-| 7 | Live proof: test message to Albert only, his reply wakes the asking session | ⬜ open | |
-| 8 | Undo + design on the issue; portable memory fact | ⬜ open | |
+| 5 | One-time delegated sign-in (device code) as claude@popcre.com | ✅ 2026-12-13 11:11 PM EST | `/admin/login/status` → signed_in claude@popcre.com (an attempt as albert@ was correctly refused) |
+| 6 | Connector added to Claude Code on edge-dev4; dotfiles catalog entry in popcre/ai-devops | ✅ 2026-12-13 | edge-dev4 launcher connects; https://github.com/popcre/ai-devops/pull/3511 merged |
+| 7 | Live proof: test message to Albert only, his reply wakes the asking session | ✅ 2026-12-13 11:13 PM EST | ask Q-A87P (`get_replies`), reply routed `single`; background wake_command exited and re-invoked the asking session within ~1 min |
+| 8 | Undo + design on the issue; portable memory fact | ✅ 2026-12-13 | issue #1 comments; docs/operations.md; memory `teams-mcp-connector` |
 
 ## 1. Ultimate goal
 

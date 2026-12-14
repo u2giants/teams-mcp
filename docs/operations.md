@@ -23,6 +23,8 @@ read-when: Operating, re-signing, rotating or removing the Teams connector
 | GitHub | repo secret `COOLIFY_API_TOKEN`, repo variable `COOLIFY_APP_UUID` |
 | Client wiring | popcre/ai-devops `bin/setup-machine.ps1` + `bin/setup-secrets.sh` catalog `teams`, `config/mcp.env.example` `TEAMS_MCP_TOKEN` (PR popcre/ai-devops#3511) |
 
+Display name of claude@popcre.com: "Albert's Claude" (renamed 2026-12-13 at Albert's request).
+
 ## How a session uses it
 
 1. `search_people("Albert")` → user id.

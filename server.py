@@ -167,7 +167,7 @@ def build_mcp(conn: Connector) -> FastMCP:
     mcp = FastMCP(
         "teams",
         instructions=(
-            "Microsoft Teams as the dedicated account claude@popcre.com ('Claude (AI assistant)'). "
+            "Microsoft Teams as the dedicated account claude@popcre.com (display name "Albert's Claude"). "
             "To ask a coworker something: search_people -> send_message (pass your session name as asker). "
             "send_message returns a [Q-XXXX] ref and a wake_command: run wake_command with the Bash tool "
             "in the background (run_in_background) so you are woken when the person replies; or call "
