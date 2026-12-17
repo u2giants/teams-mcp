@@ -23,7 +23,7 @@ Tracking issue: see STATUS row 0.
 | 6 | Connector added to Claude Code on edge-dev4; dotfiles catalog entry in popcre/ai-devops | ✅ 2026-12-13 | edge-dev4 launcher connects; https://github.com/popcre/ai-devops/pull/3511 merged |
 | 7 | Live proof: test message to Albert only, his reply wakes the asking session | ✅ 2026-12-13 11:13 PM EST | ask Q-A87P (`get_replies`), reply routed `single`; background wake_command exited and re-invoked the asking session within ~1 min |
 | 8 | Undo + design on the issue; portable memory fact | ✅ 2026-12-13 | issue #1 comments; docs/operations.md; memory `teams-mcp-connector` |
-| 9 | Return Teams chat images from `read_messages` and `get_replies` | ✅ 2026-12-17 1:23 PM EST (inline images); image file attachments blocked on delegated `Files.Read` consent | PR #4 (f3e2db3), CI run 50124788044; test image message 1797531793260 in the Albert-only chat read back via `read_messages` with `image_count: 1` and the image visible |
+| 9 | Return Teams chat images from `read_messages` and `get_replies` | ✅ 2026-12-17 1:23 PM EST (inline images); attachments: Files.Read.All consented 2026-12-17 | PR #4 (f3e2db3), CI run 50124788044; test image message 1797531793260 in the Albert-only chat read back via `read_messages` with `image_count: 1` and the image visible |
 
 ## 1. Ultimate goal
 
@@ -125,7 +125,8 @@ See STATUS and [docs/operations.md](docs/operations.md) for every live id. Gotch
 
 Locked:
 - Delegated Graph scopes: `Chat.Read`, `ChatMessage.Send`, `Chat.Create`,
-  `People.Read`, `User.ReadBasic.All`, `offline_access` (plus `openid profile`).
+  `People.Read`, `User.ReadBasic.All`, `Files.Read`, `Files.Read.All`,
+  `offline_access` (plus `openid profile`).
 - Public-client app registration "Claude Teams MCP (claude@popcre.com)", no
   client secret. Admin consent is granted **for the claude@ principal only**
   (oauth2PermissionGrant consentType `Principal`), the service principal has
