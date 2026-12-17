@@ -23,6 +23,7 @@ Tracking issue: see STATUS row 0.
 | 6 | Connector added to Claude Code on edge-dev4; dotfiles catalog entry in popcre/ai-devops | ✅ 2026-12-13 | edge-dev4 launcher connects; https://github.com/popcre/ai-devops/pull/3511 merged |
 | 7 | Live proof: test message to Albert only, his reply wakes the asking session | ✅ 2026-12-13 11:13 PM EST | ask Q-A87P (`get_replies`), reply routed `single`; background wake_command exited and re-invoked the asking session within ~1 min |
 | 8 | Undo + design on the issue; portable memory fact | ✅ 2026-12-13 | issue #1 comments; docs/operations.md; memory `teams-mcp-connector` |
+| 9 | Return Teams chat images from `read_messages` and `get_replies` | 🟡 2026-12-17 | Unit tests in `tests/test_images.py`; live proof pending under the connector's tracking issue #1. |
 
 ## 1. Ultimate goal
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+from urllib.parse import quote
 
 import httpx
 import msal
@@ -14,6 +15,10 @@ SCOPES = ["Chat.Read", "ChatMessage.Send", "Chat.Create", "People.Read", "User.R
 
 
 class NotSignedIn(RuntimeError):
+    pass
+
+
+class ImageTooLarge(ValueError):
     pass
 
 
@@ -134,3 +139,36 @@ class GraphClient:
     async def messages(self, chat_id: str, top: int = 20) -> list[dict]:
         res = await self._req("GET", f"/chats/{chat_id}/messages?$top={top}&$orderby=createdDateTime desc")
         return res.get("value", [])
+
+    @staticmethod
+    def message_path(chat_id: str, message_id: str) -> str:
+        return f"/chats/{quote(chat_id, safe='')}/messages/{quote(message_id, safe='')}"
+
+    async def message(self, chat_id: str, message_id: str) -> dict:
+        return await self._req("GET", self.message_path(chat_id, message_id))
+
+    async def image_bytes(self, path: str, max_bytes: int) -> tuple[bytes, str]:
+        """Download Graph content with a hard limit on the bytes retained."""
+        token = await asyncio.to_thread(self.token)
+        async with self._http.stream("GET", GRAPH + path, headers={"Authorization": f"Bearer {token}"}) as response:
+            if response.status_code != 302 or not path.startswith("/shares/"):
+                return await self._read_image(response, max_bytes)
+            # Graph's file download URL is preauthenticated.
+            download_url = httpx.URL(response.headers["location"])
+            if download_url.scheme != "https" or not download_url.host:
+                raise ValueError("invalid file download URL")
+        async with self._http.stream("GET", download_url) as response:
+            return await self._read_image(response, max_bytes)
+
+    @staticmethod
+    async def _read_image(response: httpx.Response, max_bytes: int) -> tuple[bytes, str]:
+        response.raise_for_status()
+        length = response.headers.get("content-length", "")
+        if length.isdecimal() and int(length) > max_bytes:
+            raise ImageTooLarge()
+        data = bytearray()
+        async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
+            if len(data) + len(chunk) > max_bytes:
+                raise ImageTooLarge()
+            data.extend(chunk)
+        return bytes(data), response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
