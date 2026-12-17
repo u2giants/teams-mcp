@@ -22,6 +22,8 @@ from dataclasses import dataclass
 
 import uvicorn
 from fastmcp import FastMCP
+from fastmcp.tools import ToolResult
+from mcp.types import ImageContent, TextContent
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -30,12 +32,15 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
 from teams_mcp.graph import GraphClient, NotSignedIn
+from teams_mcp.images import add_message_images
 from teams_mcp.routing import Incoming, route, text_from_html
 from teams_mcp.routing import Route as RouteResult
 from teams_mcp.store import Store, now_iso
 
 log = logging.getLogger("teams-mcp")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+# File downloads can include a preauthenticated URL in HTTPX's request logs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 POLL_SECONDS = 15
 MAX_WAIT = 50
@@ -254,25 +259,55 @@ def build_mcp(conn: Connector) -> FastMCP:
         Answered or expired asks are left unchanged; the current status is returned."""
         return conn.close_ask(ref)
 
-    @mcp.tool
-    async def read_messages(chat_id: str, limit: int = 20) -> list[dict]:
-        """Latest messages in a chat (newest first), plain text, with quoted message ids."""
+    @mcp.tool(output_schema={
+        "type": "object",
+        "properties": {"result": {"type": "array", "items": {"type": "object", "additionalProperties": True}}},
+        "required": ["result"],
+        "x-fastmcp-wrap-result": True,
+    })
+    async def read_messages(chat_id: str, limit: int = 20) -> ToolResult:
+        """Latest chat messages (newest first) with text, quoted message ids and images."""
         out = []
+        images: list[ImageContent] = []
         for m in await conn.graph.messages(chat_id, min(max(limit, 1), 50)):
             if m.get("messageType") != "message":
                 continue
             inc = to_incoming(m, chat_id)
-            out.append({"message_id": inc.message_id, "from": ((m.get("from") or {}).get("user") or {}).get("displayName"),
-                        "created": inc.created, "text": inc.text, "quotes": list(inc.quoted_ids)})
-        return out
+            row = {"message_id": inc.message_id, "from": ((m.get("from") or {}).get("user") or {}).get("displayName"),
+                   "created": inc.created, "text": inc.text, "quotes": list(inc.quoted_ids)}
+            await add_message_images(conn.graph, chat_id, m, row, images)
+            out.append(row)
+        return ToolResult(
+            content=[TextContent(type="text", text=json.dumps(out, ensure_ascii=False)), *images],
+            structured_content={"result": out},
+            meta={"fastmcp": {"wrap_result": True}},
+        )
 
-    @mcp.tool
-    async def get_replies(ref: str) -> dict:
-        """Replies routed to one ask, plus its status."""
+    @mcp.tool(output_schema={"type": "object", "additionalProperties": True})
+    async def get_replies(ref: str) -> ToolResult:
+        """Replies routed to one ask, with its status and any reply images."""
         ask = conn.store.get_ask(ref)
         if not ask:
             raise ValueError("unknown ref")
-        return {"ref": ref, "status": ask["status"], "asker": ask["asker"], "replies": conn.store.replies(ref)}
+        chat_id = ask["chat_id"]  # A reply is routed only to an ask in its own chat.
+        replies = conn.store.replies(ref)
+        images: list[ImageContent] = []
+        for reply in replies:
+            message_id = reply["message_id"]
+            reply["image_count"] = 0
+            if not chat_id or not message_id:
+                continue
+            try:
+                message = await conn.graph.message(chat_id, message_id)
+            except Exception as error:
+                log.warning("Teams reply image lookup failed for message %s: %s", message_id, type(error).__name__)
+                continue
+            await add_message_images(conn.graph, chat_id, message, reply, images)
+        out = {"ref": ref, "status": ask["status"], "asker": ask["asker"], "replies": replies}
+        return ToolResult(
+            content=[TextContent(type="text", text=json.dumps(out, ensure_ascii=False)), *images],
+            structured_content=out,
+        )
 
     @mcp.tool
     async def wait_for_reply(ref: str, timeout_seconds: int = 45) -> dict:
