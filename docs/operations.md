@@ -36,7 +36,7 @@ Display name of claude@popcre.com: "Albert's Claude" (renamed 2026-12-13 at Albe
     Close a stale open ask with `close_ask(ref)` (status becomes `closed`; answered/expired asks are untouched).
 4. Short in-turn wait: `wait_for_reply(ref)` (≤ 50 s). History: `get_replies`, `list_asks`.
 
-`read_messages` and `get_replies` return supported inline and attached images alongside the original text fields (3 MB per image, 5 per message, 10 per call). Inline images use delegated `Chat.Read`. The [shared file download endpoint](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0) lists delegated `Files.Read` as its minimum. The connector requests no Files scope; the live grant (checked 2026-12-17) has no Files permission, so attached image files are skipped until delegated `Files.Read` is admin-consented for claude@. Attachment downloads denied with 401 or 403 count as skipped with reason `needs_permission`.
+`read_messages` and `get_replies` return supported inline and attached images alongside the original text fields (3 MB per image, 5 per message, 10 per call). Inline images use delegated `Chat.Read`. The connector requests the delegated scopes `Files.Read` and `Files.Read.All`. Attached images use delegated `Files.Read.All`, admin-consented on 2026-12-17 for claude@ only under Principal grant `0v6qDkiULEOsbyCWpXjPTrqJKNkBgfpBrYneOdeSB6cTmyHdeJp7RrwXXKhHdkl1`. It reaches only files shared with claude@. Attachment downloads denied with 401 or 403 count as skipped with reason `needs_permission`.
 
 Routing: Teams reply/quote → tag `[Q-XXXX]` in the text → the only open question to that
 person in that chat → otherwise Claude posts one clarification listing the open tags and

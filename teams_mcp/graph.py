@@ -11,7 +11,15 @@ import httpx
 import msal
 
 GRAPH = "https://graph.microsoft.com/v1.0"
-SCOPES = ["Chat.Read", "ChatMessage.Send", "Chat.Create", "People.Read", "User.ReadBasic.All"]
+SCOPES = [
+    "Chat.Read",
+    "ChatMessage.Send",
+    "Chat.Create",
+    "People.Read",
+    "User.ReadBasic.All",
+    "Files.Read",
+    "Files.Read.All",
+]
 
 
 class NotSignedIn(RuntimeError):
