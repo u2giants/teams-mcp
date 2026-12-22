@@ -6,6 +6,9 @@ Order (plan §8, locked):
 3. Exactly one open ask to this sender in this chat (sent before the message) -> that ask.
 4. More than one -> ambiguous (caller sends one clarification).
 5. None -> unsolicited.
+
+An ask sent to a group chat has no single recipient (recipient_id ""). Any member can answer
+it, but only by rule 1 or 2; rules 3-4 skip it, because matching there would be a guess.
 """
 
 from __future__ import annotations
@@ -56,10 +59,10 @@ def text_from_html(body: str) -> str:
 def route(msg: Incoming, asks: list[Ask], own_user_id: str) -> Route:
     if msg.sender_id == own_user_id:
         return Route("own")
-    # Only asks in this chat, to this sender, sent before this message.
+    # Only asks in this chat, to this sender or the whole group, sent before this message.
     mine = [
         a for a in asks
-        if a.chat_id == msg.chat_id and a.recipient_id == msg.sender_id and a.created <= msg.created
+        if a.chat_id == msg.chat_id and a.recipient_id in ("", msg.sender_id) and a.created <= msg.created
     ]
     by_msg = {a.message_id: a for a in mine}
     for qid in msg.quoted_ids:
@@ -69,7 +72,7 @@ def route(msg: Incoming, asks: list[Ask], own_user_id: str) -> Route:
     for tag in TAG_RE.findall(msg.text):
         if tag in by_ref:
             return Route("tag", tag)
-    open_asks = [a for a in mine if a.status == "open"]
+    open_asks = [a for a in mine if a.status == "open" and a.recipient_id]
     if len(open_asks) == 1:
         return Route("single", open_asks[0].ref)
     if len(open_asks) > 1:

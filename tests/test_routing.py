@@ -59,3 +59,29 @@ def test_route_quote_of_answered_ask_still_routes():
 def test_text_from_html_strips_tags():
     t = text_from_html('<attachment id="1">quoted</attachment><p>Hi &amp; <script>alert(1)</script><b>yes</b></p>')
     assert t == "Hi & yes"
+
+
+def test_route_group_ask_quoted_by_any_member():
+    r = route(msg(quoted=["m1"]), [ask("Q-AAAA", "m1", who="")], ME)
+    assert (r.kind, r.ref) == ("quoted", "Q-AAAA")
+
+
+def test_route_group_ask_by_tag():
+    r = route(msg("[Q-AAAA] yes"), [ask("Q-AAAA", "m1", who=""), ask("Q-BBBB", "m2", who="")], ME)
+    assert (r.kind, r.ref) == ("tag", "Q-AAAA")
+
+
+def test_route_group_ask_never_guessed():
+    one, two = ask("Q-AAAA", "m1", who=""), ask("Q-BBBB", "m2", who="")
+    assert route(msg("yes"), [one], ME).kind == "unsolicited"
+    assert route(msg("yes"), [one, two], ME).kind == "unsolicited"
+    assert route(msg("yes", quoted=["other"]), [one], ME).kind == "unsolicited"
+
+
+def test_route_group_ask_does_not_disturb_personal_ask():
+    r = route(msg("yes"), [ask("Q-AAAA", "m1", who=""), ask("Q-BBBB", "m2")], ME)
+    assert (r.kind, r.ref) == ("single", "Q-BBBB")
+
+
+def test_route_group_ask_other_chat_ignored():
+    assert route(msg(quoted=["m1"]), [ask("Q-AAAA", "m1", who="", chat="c2")], ME).kind == "unsolicited"

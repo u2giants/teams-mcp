@@ -41,6 +41,9 @@ Display name of claude@popcre.com: "Albert's Claude" (renamed 2026-12-13 at Albe
 Routing: Teams reply/quote → tag `[Q-XXXX]` in the text → the only open question to that
 person in that chat → otherwise Claude posts one clarification listing the open tags and
 routes nothing. Open questions expire after 7 days.
+A question sent to a group chat with only `chat_id` has no single recipient: a reply reaches it
+only when the person uses Teams reply/quote on it or types its tag. Nothing is guessed.
+Plain `https://` addresses in a message are sent as clickable links; everything else is escaped.
 
 ## Re-sign-in (refresh token lost or revoked)
 

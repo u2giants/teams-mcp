@@ -17,6 +17,7 @@ import html
 import json
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass
 
@@ -87,6 +88,24 @@ class BearerAuth(BaseHTTPMiddleware):
             return JSONResponse({"error": "unauthorized"}, status_code=401,
                                 headers={"WWW-Authenticate": 'Bearer realm="teams-mcp"'})
         return await call_next(request)
+
+
+# A host, an optional numeric port, then a path. An address with user details (https://a@b) never matches.
+_HTTPS_RE = re.compile(r"""(?<![\w/:])https://[A-Za-z0-9.-]+(?::\d+)?(?![\w.:@-])(?:[/?#][^\s<>"'`\\]*)?""")
+
+
+def html_from_text(text: str) -> str:
+    """Escape everything; plain https addresses become links that show their own full address."""
+    out, pos = [], 0
+    for match in _HTTPS_RE.finditer(text):
+        url = match.group().rstrip(".,;:!?")
+        if url.endswith(")") and "(" not in url:
+            url = url.rstrip(").,;:!?")
+        esc = html.escape(url)
+        out += [html.escape(text[pos:match.start()]), f'<a href="{esc}">{esc}</a>']
+        pos = match.start() + len(url)
+    out.append(html.escape(text[pos:]))
+    return "".join(out).replace(chr(10), "<br>")
 
 
 def to_incoming(m: dict, chat_id: str) -> Incoming:
@@ -167,7 +186,7 @@ class Connector:
             raise ValueError("give user_id or chat_id")
         if user_id and not chat_id:
             chat_id = (await self.graph.create_one_on_one(self.cfg.own_user_id, user_id))["id"]
-        esc = html.escape(text).replace(chr(10), "<br>")
+        esc = html_from_text(text)
         if not expect_reply:
             sent = await self.graph.send(chat_id, f"<p>{esc}</p>")
             # Notification only: recorded as our own message, no ask is opened.
