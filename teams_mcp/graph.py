@@ -128,17 +128,19 @@ class GraphClient:
         res = await self._req("GET", f"/me/chats?$expand=members&$top={top}&$orderby=lastMessagePreview/createdDateTime desc")
         return res.get("value", [])
 
-    async def create_one_on_one(self, my_id: str, user_id: str) -> dict:
+    @staticmethod
+    def _members(user_ids) -> list[dict]:
         bind = "https://graph.microsoft.com/v1.0/users('{}')"
-        body = {
-            "chatType": "oneOnOne",
-            "members": [
-                {"@odata.type": "#microsoft.graph.aadUserConversationMember", "roles": ["owner"],
-                 "user@odata.bind": bind.format(uid)}
-                for uid in (my_id, user_id)
-            ],
-        }
-        return await self._req("POST", "/chats", json=body)
+        return [{"@odata.type": "#microsoft.graph.aadUserConversationMember", "roles": ["owner"],
+                 "user@odata.bind": bind.format(uid)} for uid in user_ids]
+
+    async def create_one_on_one(self, my_id: str, user_id: str) -> dict:
+        return await self._req("POST", "/chats", json={
+            "chatType": "oneOnOne", "members": self._members((my_id, user_id))})
+
+    async def create_group(self, user_ids: list[str], topic: str) -> dict:
+        return await self._req("POST", "/chats", json={
+            "chatType": "group", "topic": topic, "members": self._members(user_ids)})
 
     async def send(self, chat_id: str, html_body: str) -> dict:
         return await self._req("POST", f"/chats/{chat_id}/messages",

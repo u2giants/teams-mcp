@@ -30,7 +30,9 @@ Display name of claude@popcre.com: "Albert's Claude" (renamed 2026-12-13 at Albe
 Owner rule 2026-12-22: never message a coworker privately. Ask only in the shared group chat with
 that person, Albert Hazan and Albert's Claude, titled `<Name>+Claude+Albert` (for example
 `Carlos+Claude+Albert`). `user_id` (a private chat) is for Albert himself only. The rule gives no
-permission to send. This connector cannot create a group chat; `create_chat` makes only a private one.
+permission to send. If Albert asks for a new group, `create_group_chat(user_ids, topic)` creates it from
+claude@, always including Albert, and reuses a group with the same name and members. `create_chat` makes
+only a private one.
 
 1. `list_chats()` → the group's `chat_id`, matched by topic and members.
 2. `send_message(text, asker="<session name>", chat_id=...)` → `ref` (`Q-XXXX`) and `wake_command`.
