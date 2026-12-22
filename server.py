@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from dataclasses import dataclass
 
 import uvicorn
@@ -43,6 +44,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 # File downloads can include a preauthenticated URL in HTTPX's request logs.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
+# Albert Hazan: every group chat with a coworker includes him (owner rule 2026-12-22).
+ALBERT_USER_ID = "6930f20e-6e91-43a3-909a-1fe21e03d4ce"
 POLL_SECONDS = 15
 MAX_WAIT = 50
 
@@ -209,6 +212,23 @@ class Connector:
         return {"ref": ref, "chat_id": chat_id, "expect_reply": True, "wait_key": key,
                 "wake_command": self.wake_command(ref, key)}
 
+    async def create_group(self, user_ids: list[str], topic: str) -> dict:
+        topic = topic.strip()
+        try:
+            wanted = {str(uuid.UUID(u)) for u in user_ids}
+        except ValueError:
+            raise ValueError("user_ids must be ids from search_people") from None
+        others = wanted - {self.cfg.own_user_id, ALBERT_USER_ID}
+        if not topic or not others:
+            raise ValueError("a group needs a topic and at least one coworker")
+        members = {self.cfg.own_user_id, ALBERT_USER_ID} | others
+        for c in await self.graph.list_chats(top=50):
+            if (c.get("chatType") == "group" and c.get("topic") == topic
+                    and {m.get("userId") for m in c.get("members", [])} == members):
+                return {"chat_id": c["id"], "created": False}
+        c = await self.graph.create_group(sorted(members), topic)
+        return {"chat_id": c["id"], "created": True}
+
     def close_ask(self, ref: str) -> dict:
         status = self.store.close_ask(ref)
         if status is None:
@@ -231,8 +251,8 @@ def build_mcp(conn: Connector) -> FastMCP:
             "that includes that person, Albert Hazan and Albert's Claude, titled \"<Name>+Claude+Albert\" "
             "(for example \"Carlos+Claude+Albert\"): list_chats -> find the group by its topic and members "
             "-> send_message with its chat_id (pass your session name as asker). If no such group exists, "
-            "one must be created first; create_chat here makes only a private chat, so do not use it for "
-            "that. Only Albert himself may be messaged one to one. This rule gives no permission to send. "
+            "create it with create_group_chat, but only when Albert has asked for that group; create_chat "
+            "makes only a private chat. Only Albert himself may be messaged one to one. This rule gives no permission to send. "
             "send_message returns a [Q-XXXX] ref and a wake_command: run wake_command with the Bash tool "
             "in the background (run_in_background) so you are woken when the person replies; or call "
             "wait_for_reply for a short in-turn wait. Replies are routed to the asking session by Teams "
@@ -269,6 +289,13 @@ def build_mcp(conn: Connector) -> FastMCP:
         For Albert only: coworkers are messaged only in a shared group chat that includes Albert."""
         c = await conn.graph.create_one_on_one(conn.cfg.own_user_id, user_id)
         return {"chat_id": c["id"]}
+
+    @mcp.tool
+    async def create_group_chat(user_ids: list[str], topic: str) -> dict:
+        """Create (or reuse) a shared group chat, only when Albert has asked for it. user_ids: the
+        coworkers' ids from search_people. Albert and Albert's Claude are always included. topic: the
+        group name, for example "Carlos+Claude+Albert". Sends no message; use send_message with chat_id."""
+        return await conn.create_group(user_ids, topic)
 
     @mcp.tool
     async def send_message(text: str, asker: str, user_id: str | None = None, chat_id: str | None = None,
