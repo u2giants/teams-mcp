@@ -27,8 +27,13 @@ Display name of claude@popcre.com: "Albert's Claude" (renamed 2026-12-13 at Albe
 
 ## How a session uses it
 
-1. `search_people("Albert")` → user id.
-2. `send_message(text, asker="<session name>", user_id=...)` → `ref` (`Q-XXXX`) and `wake_command`.
+Owner rule 2026-12-22: never message a coworker privately. Ask only in the shared group chat with
+that person, Albert Hazan and Albert's Claude, titled `<Name>+Claude+Albert` (for example
+`Carlos+Claude+Albert`). `user_id` (a private chat) is for Albert himself only. The rule gives no
+permission to send. This connector cannot create a group chat; `create_chat` makes only a private one.
+
+1. `list_chats()` → the group's `chat_id`, matched by topic and members.
+2. `send_message(text, asker="<session name>", chat_id=...)` → `ref` (`Q-XXXX`) and `wake_command`.
 3. Run `wake_command` with the Bash tool, `run_in_background: true`. It exits with the
    reply JSON as soon as one is routed (polls every ≤ 50 s, gives up after ~25 min with exit 2;
    rerun to keep waiting). Claude Code then re-invokes the session.

@@ -227,11 +227,17 @@ def build_mcp(conn: Connector) -> FastMCP:
         "teams",
         instructions=(
             "Microsoft Teams as the dedicated account claude@popcre.com (display name \"Albert's Claude\"). "
-            "To ask a coworker something: search_people -> send_message (pass your session name as asker). "
+            "Never message a coworker privately (owner rule 2026-12-22). Ask only in the shared group chat "
+            "that includes that person, Albert Hazan and Albert's Claude, titled \"<Name>+Claude+Albert\" "
+            "(for example \"Carlos+Claude+Albert\"): list_chats -> find the group by its topic and members "
+            "-> send_message with its chat_id (pass your session name as asker). If no such group exists, "
+            "one must be created first; create_chat here makes only a private chat, so do not use it for "
+            "that. Only Albert himself may be messaged one to one. This rule gives no permission to send. "
             "send_message returns a [Q-XXXX] ref and a wake_command: run wake_command with the Bash tool "
             "in the background (run_in_background) so you are woken when the person replies; or call "
             "wait_for_reply for a short in-turn wait. Replies are routed to the asking session by Teams "
-            "reply/quote, tag, or single open question; ambiguous replies trigger a clarification to the person."
+            "reply/quote, tag, or single open question; ambiguous replies trigger a clarification to the person. "
+            "In a group chat only a Teams reply/quote or the typed tag is routed, so ask for one of those."
         ),
     )
 
@@ -249,7 +255,8 @@ def build_mcp(conn: Connector) -> FastMCP:
 
     @mcp.tool
     async def list_chats() -> list[dict]:
-        """Recent chats of claude@popcre.com with their members."""
+        """Recent chats of claude@popcre.com with their members and topic. Use it to find the shared
+        group chat ("<Name>+Claude+Albert") to ask a coworker in."""
         out = []
         for c in await conn.graph.list_chats():
             out.append({"chat_id": c["id"], "type": c.get("chatType"), "topic": c.get("topic"),
@@ -258,14 +265,17 @@ def build_mcp(conn: Connector) -> FastMCP:
 
     @mcp.tool
     async def create_chat(user_id: str) -> dict:
-        """Create (or reuse) the 1:1 chat between claude@popcre.com and the given user id."""
+        """Create (or reuse) the private 1:1 chat between claude@popcre.com and the given user id.
+        For Albert only: coworkers are messaged only in a shared group chat that includes Albert."""
         c = await conn.graph.create_one_on_one(conn.cfg.own_user_id, user_id)
         return {"chat_id": c["id"]}
 
     @mcp.tool
     async def send_message(text: str, asker: str, user_id: str | None = None, chat_id: str | None = None,
                            expect_reply: bool = True) -> dict:
-        """Send a message as claude@popcre.com. Give user_id (1:1 chat is created/reused) or chat_id.
+        """Send a message as claude@popcre.com. To reach a coworker pass chat_id of the shared group chat
+        that includes them, Albert and Albert's Claude ("<Name>+Claude+Albert", found with list_chats).
+        user_id sends a private 1:1 message: use it only for Albert himself, never for a coworker.
         asker = your session name, recorded in the ask log.
         expect_reply=true (default): opens an ask; the message is prefixed with a [Q-XXXX] tag and the
         result has ref, wait_key and wake_command (run it in the background to be woken by the reply).

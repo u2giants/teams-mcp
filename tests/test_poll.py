@@ -110,6 +110,9 @@ def test_tools_registered_with_expect_reply(tmp_path):
             tools = {t.name: t for t in await c.list_tools()}
             assert "close_ask" in tools
             assert "expect_reply" in tools["send_message"].inputSchema["properties"]
+            # Owner rule 2026-12-22: coworkers are asked only in a shared group chat with Albert.
+            assert "Never message a coworker privately" in c.initialize_result.instructions
+            assert "never for a coworker" in tools["send_message"].description
             r = await c.call_tool("send_message", {"text": "fyi", "asker": "s", "user_id": "pat", "expect_reply": False})
             assert r.data["ref"] is None
             assert conn.store.list_asks() == []
