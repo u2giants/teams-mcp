@@ -35,9 +35,10 @@ from starlette.routing import Mount, Route
 
 from teams_mcp.graph import GraphClient, NotSignedIn
 from teams_mcp.images import add_message_images
-from teams_mcp.routing import Incoming, route, text_from_html
+from teams_mcp.routing import Ask, Incoming, route, text_from_html
 from teams_mcp.routing import Route as RouteResult
 from teams_mcp.store import Store, now_iso
+from teams_mcp.waiting import make_pass, wake_command
 
 log = logging.getLogger("teams-mcp")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -48,6 +49,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 ALBERT_USER_ID = "6930f20e-6e91-43a3-909a-1fe21e03d4ce"
 POLL_SECONDS = 15
 MAX_WAIT = 50
+STALE_SECONDS = 120  # no good Teams read for this long = not listening
 
 
 @dataclass
@@ -60,6 +62,8 @@ class Config:
     data_dir: str
     public_url: str
     test_mode: bool
+    backup_url: str = ""
+    backup_secret: str = ""
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -73,6 +77,8 @@ class Config:
             data_dir=e("DATA_DIR", "/data"),
             public_url=e("PUBLIC_URL", "https://teams-mcp.designflow.app").rstrip("/"),
             test_mode=e("MCP_TEST_MODE", "") == "1",
+            backup_url=e("BACKUP_URL", "").rstrip("/"),
+            backup_secret=e("BACKUP_WAIT_SECRET", ""),
         )
 
 
@@ -129,6 +135,7 @@ class Connector:
         self.graph = graph or GraphClient(cfg.tenant_id, cfg.client_id,
                                           os.path.join(cfg.data_dir, "msal_cache.json"), cfg.allowed_upn)
         self.last_poll: dict = {}
+        self._last_good_poll: float | None = None
 
     # ---- polling and routing ------------------------------------------------
     async def poll_once(self) -> None:
@@ -146,6 +153,11 @@ class Connector:
                 if r.kind == "ambiguous":
                     await self._clarify(chat_id, r.candidates)
         self.last_poll = {"at": now_iso(), "ok": True}
+        self._last_good_poll = time.monotonic()
+
+    def listening(self) -> bool:
+        """True while Teams is really being read, not merely while this process is up."""
+        return self._last_good_poll is not None and time.monotonic() - self._last_good_poll < STALE_SECONDS
 
     async def _clarify(self, chat_id: str, refs: tuple[str, ...]) -> None:
         lines = []
@@ -180,7 +192,8 @@ class Connector:
                 return {"status": "answered", "ref": ref, "replies": replies}
             if time.monotonic() >= deadline:
                 ask = self.store.get_ask(ref)
-                return {"status": "waiting" if ask["status"] == "open" else ask["status"], "ref": ref}
+                return {"status": "waiting" if ask["status"] == "open" else ask["status"], "ref": ref,
+                        "listening": self.listening()}
             await asyncio.sleep(2)
 
     async def send(self, text: str, asker: str, user_id: str | None = None, chat_id: str | None = None,
@@ -237,9 +250,12 @@ class Connector:
 
     def wake_command(self, ref: str, key: str) -> str:
         url = f"{self.cfg.public_url}/wait/{ref}?timeout={MAX_WAIT}"
-        return (f"for i in $(seq 30); do r=$(curl -s -m 70 -H 'X-Wait-Key: {key}' '{url}'); "
-                f"case \"$r\" in *'\"answered\"'*) echo \"$r\"; exit 0;; esac; sleep 1; done; "
-                f"echo 'no reply to {ref} after ~25 min; rerun to keep waiting'; exit 2")
+        if not (self.cfg.backup_url and self.cfg.backup_secret):
+            return wake_command(ref, key, url)
+        a = self.store.get_ask(ref)
+        ask = Ask(ref, a["chat_id"], a["message_id"], a["recipient_id"], a["created"], a["status"])
+        return wake_command(ref, key, url, f"{self.cfg.backup_url}/wait?timeout={MAX_WAIT}",
+                            make_pass(self.cfg.backup_secret, ask))
 
 
 def build_mcp(conn: Connector) -> FastMCP:
@@ -254,7 +270,8 @@ def build_mcp(conn: Connector) -> FastMCP:
             "create it with create_group_chat, but only when Albert has asked for that group; create_chat "
             "makes only a private chat. Only Albert himself may be messaged one to one. This rule gives no permission to send. "
             "send_message returns a [Q-XXXX] ref and a wake_command: run wake_command with the Bash tool "
-            "in the background (run_in_background) so you are woken when the person replies; or call "
+            "in the background (run_in_background) so you are woken when the person replies, however long that "
+            "takes (up to 7 days); exit code 2 means nothing was listening: run it again; or call "
             "wait_for_reply for a short in-turn wait. Replies are routed to the asking session by Teams "
             "reply/quote, tag, or single open question; ambiguous replies trigger a clarification to the person. "
             "In a group chat only a Teams reply/quote or the typed tag is routed, so ask for one of those."

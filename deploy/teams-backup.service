@@ -1,0 +1,16 @@
+[Unit]
+Description=Backup listener for Teams replies (read-only)
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+ExecStartPre=-/usr/bin/docker rm -f teams-backup
+ExecStartPre=-/usr/bin/docker pull -q ghcr.io/u2giants/teams-mcp:main
+ExecStart=/usr/bin/docker run --rm --name teams-backup --network host --env-file /etc/teams-backup/env -v /var/lib/teams-backup:/data --read-only --cap-drop ALL --security-opt no-new-privileges --memory 256m ghcr.io/u2giants/teams-mcp:main python backup.py
+ExecStop=/usr/bin/docker stop -t 5 teams-backup
+Restart=always
+RestartSec=10
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target
