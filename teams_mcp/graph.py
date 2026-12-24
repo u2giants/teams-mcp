@@ -31,7 +31,9 @@ class ImageTooLarge(ValueError):
 
 
 class GraphClient:
-    def __init__(self, tenant_id: str, client_id: str, cache_path: str, allowed_upn: str):
+    def __init__(self, tenant_id: str, client_id: str, cache_path: str, allowed_upn: str,
+                 scopes: list[str] = SCOPES):
+        self.scopes = scopes
         self.allowed_upn = allowed_upn.lower()
         self.cache_path = cache_path
         self._cache = msal.SerializableTokenCache()
@@ -65,14 +67,14 @@ class GraphClient:
             acc = self.account()
             if not acc:
                 raise NotSignedIn("Connector is not signed in as " + self.allowed_upn)
-            res = self._app.acquire_token_silent(SCOPES, account=acc)
+            res = self._app.acquire_token_silent(self.scopes, account=acc)
             self._save()
         if not res or "access_token" not in res:
             raise NotSignedIn("Refresh failed: " + str((res or {}).get("error_description", "no token")))
         return res["access_token"]
 
     def start_device_login(self) -> dict:
-        flow = self._app.initiate_device_flow(scopes=SCOPES)
+        flow = self._app.initiate_device_flow(scopes=self.scopes)
         if "user_code" not in flow:
             raise RuntimeError(flow.get("error_description", "device flow failed"))
         self.login_state = {"state": "pending", "message": flow["message"],
