@@ -117,6 +117,26 @@ def html_from_text(text: str) -> str:
     return "".join(out).replace(chr(10), "<br>")
 
 
+def add_mentions(body: str, members: list[dict]) -> tuple[str, list[dict]]:
+    """Turn "@Full Name" of a chat member into a real Teams mention. body is already escaped."""
+    ids = {html.escape(m["displayName"]).lower(): m for m in members if m.get("displayName") and m.get("userId")}
+    if not ids:
+        return body, []
+    names = "|".join(re.escape(n) for n in sorted(ids, key=len, reverse=True))
+    mentions: list[dict] = []
+
+    def tag(match: re.Match) -> str:
+        if match.group(1) is None:  # a link: leave it alone
+            return match.group()
+        member = ids[match.group(1).lower()]
+        n = len(mentions)
+        mentions.append({"id": n, "mentionText": member["displayName"], "mentioned": {"user": {
+            "id": member["userId"], "displayName": member["displayName"], "userIdentityType": "aadUser"}}})
+        return f'<at id="{n}">{html.escape(member["displayName"])}</at>'
+
+    return re.sub(rf"<a .*?</a>|(?<!\w)@({names})(?!\w)", tag, body, flags=re.IGNORECASE), mentions
+
+
 def to_incoming(m: dict, chat_id: str) -> Incoming:
     sender = ((m.get("from") or {}).get("user") or {})
     quoted = tuple(a.get("id", "") for a in (m.get("attachments") or []) if a.get("contentType") == "messageReference")
@@ -203,21 +223,24 @@ class Connector:
         if user_id and not chat_id:
             chat_id = (await self.graph.create_one_on_one(self.cfg.own_user_id, user_id))["id"]
         esc = html_from_text(text)
+        members: list[dict] = []
+        if "@" in text or not user_id:
+            members = next((c.get("members", []) for c in await self.graph.list_chats(50) if c["id"] == chat_id), [])
+        esc, mentions = add_mentions(esc, members)
+        extra = {"mentions": mentions} if mentions else {}
         if not expect_reply:
-            sent = await self.graph.send(chat_id, f"<p>{esc}</p>")
+            sent = await self.graph.send(chat_id, f"<p>{esc}</p>", **extra)
             # Notification only: recorded as our own message, no ask is opened.
             self.store.record_message(to_incoming(sent, chat_id), "Claude", RouteResult("own"))
             return {"ref": None, "chat_id": chat_id, "expect_reply": False,
                     "note": "notification only; no ask opened"}
         recipient_id, recipient_name = user_id, None
         if not recipient_id:
-            for c in await self.graph.list_chats(50):
-                if c["id"] == chat_id:
-                    others = [m for m in c.get("members", []) if m.get("userId") != self.cfg.own_user_id]
-                    if len(others) == 1:
-                        recipient_id, recipient_name = others[0].get("userId"), others[0].get("displayName")
+            others = [m for m in members if m.get("userId") != self.cfg.own_user_id]
+            if len(others) == 1:
+                recipient_id, recipient_name = others[0].get("userId"), others[0].get("displayName")
         ref = self.store.new_ref()
-        sent = await self.graph.send(chat_id, f"<p>[{ref}] {esc}</p>")
+        sent = await self.graph.send(chat_id, f"<p>[{ref}] {esc}</p>", **extra)
         key = self.store.add_ask(ref, asker, chat_id, sent["id"], recipient_id or "", recipient_name, text,
                                  sent.get("createdDateTime", now_iso()))
         # Our own outgoing message is never routed.
@@ -321,6 +344,8 @@ def build_mcp(conn: Connector) -> FastMCP:
         that includes them, Albert and Albert's Claude ("<Name>+Claude+Albert", found with list_chats).
         user_id sends a private 1:1 message: use it only for Albert himself, never for a coworker.
         asker = your session name, recorded in the ask log.
+        To tag someone so Teams notifies them, write @ and their full display name as list_chats shows it,
+        for example "@Carlos Corral"; it works only for members of that chat.
         expect_reply=true (default): opens an ask; the message is prefixed with a [Q-XXXX] tag and the
         result has ref, wait_key and wake_command (run it in the background to be woken by the reply).
         expect_reply=false: notification only; no ask, no tag, no ref, so a later reply is never routed to it."""

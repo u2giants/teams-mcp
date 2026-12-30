@@ -144,9 +144,11 @@ class GraphClient:
         return await self._req("POST", "/chats", json={
             "chatType": "group", "topic": topic, "members": self._members(user_ids)})
 
-    async def send(self, chat_id: str, html_body: str) -> dict:
-        return await self._req("POST", f"/chats/{chat_id}/messages",
-                               json={"body": {"contentType": "html", "content": html_body}})
+    async def send(self, chat_id: str, html_body: str, mentions: list[dict] | None = None) -> dict:
+        payload: dict = {"body": {"contentType": "html", "content": html_body}}
+        if mentions:
+            payload["mentions"] = mentions
+        return await self._req("POST", f"/chats/{chat_id}/messages", json=payload)
 
     async def messages(self, chat_id: str, top: int = 20) -> list[dict]:
         res = await self._req("GET", f"/chats/{chat_id}/messages?$top={top}&$orderby=createdDateTime desc")
