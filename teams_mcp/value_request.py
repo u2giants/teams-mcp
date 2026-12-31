@@ -35,7 +35,7 @@ CATEGORIES = {
 MADE = {"CW001": {"Wall", "Tabletop", "Clock"}, "SP001": {"Storage", "Workspace", "Floor", "Garden"},
         "EH001": set(CATEGORIES)}
 LINE = re.compile(r"(?:- |\d{1,2}\. )?Please request (?P<name>[A-Za-z0-9][\w /&'\"+.-]{0,39}?) as a new MG(?P<mg_type>0[23])"
-                  rf" under (?P<parent>[^()>]{{3,60}}(?: > [^()>]{{3,60}})?) \((?P<division>{'|'.join(MADE)}),"
+                  rf" under (?P<parent>[^()>]{{3,60}}(?: > [^()>]{{3,60}}(?:\([^()>]{{1,30}}\))?)?) \((?P<division>{'|'.join(MADE)}),"
                   rf" (?P<category>{'|'.join(CATEGORIES)})\)\.")
 # Any of these outside the request lines could be a request that nothing here has checked.
 OTHER = re.compile(r"(?i)[|<>]|\b(?:CW001|SP001|EH001|EP001|MG[\s-]*\w*\d|coldlion"

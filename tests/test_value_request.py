@@ -186,3 +186,20 @@ def test_the_mg02_values_are_always_read(monkeypatch):
     monkeypatch.setattr(value_request, "codes", lambda types: sorted(types))
     monkeypatch.setattr(value_request, "tree", lambda: TREE)
     assert value_request.facts({"03"}) == (["02", "03"], TREE)
+
+
+def test_a_parent_may_have_brackets_in_its_name(conn):
+    conn.facts = lambda types: ([*CODES, live("B2", "Bin (shelftop)", "02")], [*TREE, node("02", "B2", "Bin (shelftop)", "J Object")])
+    line = LINE.replace("F4 Figural", "B2 Bin (shelftop)")
+    for wrong in ("B2 Bin (tall)", "B2 Bin (shelftop) or F4 Figural", "B2 Bin (shelftop) (large)", "B2 Bin ()", "B2 Bin (shelftop"):
+        assert refused(conn, text=line.replace("B2 Bin (shelftop)", wrong))
+    assert ask(conn, text=line)["sent"]
+
+
+def test_a_shared_mg02_may_be_split_only_from_the_parent_that_borrows_it(conn):
+    line = "Please request Chest as a new MG02 under {} (EH001, Storage)."
+    codes = [{**live("C1", "Chest", "02"), "cat": "Storage"}]
+    conn.facts = lambda types: (codes, [node("02", "C1", "Chest", "N Soft Storage", category="Storage", items="50"),
+                                        node("02", "C1", "Chest", "P Hard Storage", category="Storage", items="10")])
+    assert "own value" in refused(conn, text=line.format("N Soft Storage"))
+    assert ask(conn, text=line.format("P Hard Storage"))["sent"]
