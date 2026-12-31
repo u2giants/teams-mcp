@@ -11,20 +11,29 @@ Input: a CSV with columns
   code        the MG code (for item rows: the new code)
   name        the code's name (add/rename: the new name; on/off: optional)
   item        item number (item rows only)
-  parent      the full 'MG01 > MG02' the code is requested for (required on MG03 add rows)
+  parent      the full parent the code is requested for: 'MG01' on an MG02 add, 'MG01 > MG02' on an MG03 add,
+              each as 'code name' (required on both)
+  split       optional, MG02 and MG03 adds only: 'CODE stays with PARENT', e.g. 'C1 stays with N Soft storage'.
+              Says that CODE is linked to two parents and is being split: it stays with PARENT, and this new
+              value replaces it under this row's own parent. The checker proves both links in the tree and
+              prints the split; the decision itself belongs to the work issue.
 
 Optional second argument: DesignFlow's parent tree as a CSV. ColdLion holds no parents, so
-without it every MG03 add whose name already exists is blocked. Export it fresh, read-only:
+without it every MG02 or MG03 add whose name already exists is blocked. Export it fresh, read-only:
   select m."divisionCode_fk" division, m."mgTypeCode" mg_type, m."mgCategory" category, m.mg_code code,
          m.mg_desc name, concat(g.mg_code || ' ' || g.mg_desc || ' > ', p.mg_code || ' ' || p.mg_desc) parent,
-         (select count(*) from dflow_prod."itemHeader" h
-           where h.udf_merchgroup03_id = m.mg_id) items
+         coalesce(i.n, 0) items
     from dflow_prod."merchGroup" m join dflow_prod."merchGroup" p on p.mg_id = m.parent_id
     left join dflow_prod."merchGroup" g on g.mg_id = p.parent_id
+    left join (select mg_id, count(*) n from (select udf_merchgroup02_id mg_id from dflow_prod."itemHeader"
+                 union all select udf_merchgroup03_id from dflow_prod."itemHeader") u group by mg_id) i on i.mg_id = m.mg_id
    where m."mgTypeCode" in ('02', '03');
-With it, a new MG03 may reuse a name only under a different MG01 > MG02 of the same division
-(every MG value has one parent: owner ruling 2026-12-30). A same-name value that MG02 only borrows
-does not count: its code also sits under another MG02 that has more items, all statuses ("items" column).
+With it, a new MG02 may reuse a name only under a different MG01, and a new MG03 only under a different
+MG01 > MG02, of the same division (the code is the value, the name is a label: owner rulings 2026-12-30 and
+2026-12-31). A same-name value that the parent only borrows does not count: its code also sits under another
+parent that has more items, all statuses ("items" column), or the split column says that it stays there.
+
+An item row is checked in the category of the item's MG01, or of the new MG01 when the same list changes it.
 
 The API key comes from env K, injected by the 1Password op_run tool:
   env K = op://vibe_coding/Coldlion ERP API key x5.coldlion.com/credential
@@ -72,10 +81,15 @@ def active_mark(value):
     return (value or "").strip().upper() or "Y"
 
 
-def has_parent(value):
-    """True for a full 'MG01 > MG02' parent: exactly two parts, neither blank."""
+def row_key(row):
+    """(division, type, category) of a proposed row."""
+    return row["division"].strip(), row["mg_type"].strip().zfill(2), (row.get("category") or "").strip()
+
+
+def has_parent(value, mg_type):
+    """True for a full parent: 'MG01' for an MG02, 'MG01 > MG02' for an MG03, no part blank."""
     parts = [p.strip() for p in (value or "").split(">")]
-    return len(parts) == 2 and all(parts)
+    return len(parts) == int(mg_type) - 1 and all(parts)
 
 
 def names(text, code, name):
@@ -84,36 +98,129 @@ def names(text, code, name):
 
 
 def is_borrowed(child, here):
-    """True when the MG03's code also sits under another MG02 with more items: that one is its main parent."""
+    """True when the code also sits under another parent with more items: that one is its main parent."""
     def items(t):
         return int(t.get("items") or 0)
 
-    return any(items(t) > items(child) for t in here if t["mg_type"] == "03" and t["code"] == child["code"]
+    return any(items(t) > items(child) for t in here if t["mg_type"] == child["mg_type"] and t["code"] == child["code"]
                and t["category"] == child["category"] and norm(t["parent"]) != norm(child["parent"]))
 
 
-def reuse_problem(row, same_name, tree):
-    """(why a new MG03 may not reuse an existing name, or None; the borrowed codes it replaces)."""
-    if tree is None:
-        return "pass the DesignFlow tree CSV to prove it belongs to a different parent", []
-    div, cat = row["division"].strip(), (row.get("category") or "").strip()
-    mg01, mg02 = [p.strip() for p in row["parent"].split(">")]
-    here = [t for t in tree if t["division"] == div]
-    homes = [t for t in here if t["mg_type"] == "02" and t["category"] == cat
-             and names(mg02, t["code"], t["name"]) and norm(mg01) == norm(t["parent"])]
-    if len(homes) != 1:
-        return f"parent '{row['parent'].strip()}' matches {len(homes)} MG02 in the tree: write it as 'code name > code name'", []
-    home = homes[0]
-    children = [t for t in here if t["mg_type"] == "03" and t["category"] == cat
-                and norm(t["parent"]) == norm(f"{home['parent']} > {home['code']} {home['name']}")]
-    twins = [t for t in children if norm(t["name"]) == norm(row["name"])]
-    own = [t["code"] for t in twins if not is_borrowed(t, here)]
+def find_parent(row, codes, tree, rows):
+    """(the parent an MG02 or MG03 add names, written in full, or None; why it was not found)."""
+    div, t, cat = row_key(row)
+    text = row["parent"].strip()
+    here = [n for n in tree if n["division"] == div and n["mg_type"] == "02" and n["category"] == cat]
+    if t == "02":
+        mg01s = [n["parent"] for n in here] + [f"{c['code']} {c['name']}" for c in codes
+                                               if c["div"] == div and c["type"] == "01" and c["cat"] == cat]
+        found = next((m for m in mg01s if norm(m) == norm(text)), None)
+        return found, None if found else f"parent '{text}' is not an MG01 of {div} '{cat}': write it as 'code name'"
+    mg01, mg02 = [p.strip() for p in text.split(">")]
+    homes = [n for n in here if names(mg02, n["code"], n["name"]) and norm(mg01) == norm(n["parent"])]
+    if len(homes) == 1:
+        return f"{homes[0]['parent']} > {homes[0]['code']} {homes[0]['name']}", None
+    if not homes and any(r["action"].strip().lower() == "add" and row_key(r) == (div, "02", cat)
+                         and norm(r.get("parent")) == norm(mg01) and names(mg02, r["code"].strip(), r.get("name")) for r in rows):
+        return None, f"waits for its parent: MG02 '{mg02}' is requested in this list and is not in DesignFlow yet"
+    return None, f"parent '{text}' matches {len(homes)} MG02 in the tree: write it as 'code name > code name'"
+
+
+def read_split(row):
+    """(code, the parent it stays with) from the split column; (None, None) when blank or unreadable."""
+    found = re.fullmatch(r"(\S+) stays with (\S.*)", (row.get("split") or "").strip())
+    return found.groups() if found else (None, None)
+
+
+def reuse_problem(row, parent, same_name, tree, rows):
+    """(why a new MG02 or MG03 may not reuse an existing name, or None; the shared codes it replaces)."""
+    div, t, cat = row_key(row)
+    here = [n for n in tree if n["division"] == div and n["mg_type"] == t]
+    # A value with a blank category still belongs to its parent: ColdLion has a few MG03 codes like that.
+    twins = [n for n in here if n["category"] in (cat, "") and norm(n["parent"]) == norm(parent)
+             and norm(n["name"]) == norm(row["name"])]
+    shared = {n["code"] for n in twins}
+    split, keeper = read_split(row)
+    if (row.get("split") or "").strip():
+        if not split:
+            return "cannot read the split column: write 'CODE stays with PARENT'", []
+        if split not in shared:
+            return f"split: code {split} is not a value named '{row['name'].strip()}' under '{parent}'", []
+        if norm(keeper) == norm(parent) or not any(n["code"] == split and n["category"] in (cat, "")
+                                                   and norm(n["parent"]) == norm(keeper) for n in here):
+            return f"split: code {split} is not linked to another parent '{keeper}' in the tree", []
+    own = sorted({n["code"] for n in twins if n["code"] != split and not is_borrowed(n, here)})
     if own:
         return f"that parent already has its own value with this name ({', '.join(own)})", []
+    for r in rows:
+        other, stays = read_split(r)
+        if r["action"].strip().lower() == "add" and other in shared and row_key(r) == (div, t, cat) and norm(stays) == norm(parent):
+            return f"another row in this list says code {other} stays with this parent", []
     for c in same_name:
-        if c["cat"] == cat and not any(t["mg_type"] == "03" and t["code"] == c["code"] and t["category"] == c["cat"] for t in here):
+        if c["cat"] in (cat, "") and not any(n["code"] == c["code"] and n["category"] == c["cat"] for n in here):
             return f"code {c['code']} has no parent in DesignFlow yet: place that one, don't add another", []
-    return None, sorted({t["code"] for t in twins})
+    return None, sorted(shared)
+
+
+def check_add(row, codes, tree, rows, same_div_type, exact, flag):
+    div, t, cat = row_key(row)
+    code, name = row["code"].strip(), (row.get("name") or "").strip()
+    same_name = [c for c in same_div_type if norm(c["name"]) == norm(name) and c["code"] != code]
+    has_split = bool((row.get("split") or "").strip())
+    homes = [n["parent"] for n in tree or [] if (n["division"], n["mg_type"], n["category"], n["code"]) == (div, t, cat, code)]
+    exists = bool(exact) and norm(exact[0]["name"]) == norm(name) and exact[0]["active"] == "Y"
+    parent, problem, replaces = None, None, []
+    if t not in ("02", "03"):
+        problem = "the split column is only for MG02 and MG03 adds" if has_split else None
+    elif not has_parent(row.get("parent"), t):
+        full = "'MG01 > MG02'" if t == "03" else "'MG01'"
+        problem = f"no parent: fill the parent column with the full {full} this MG{t} is requested for"
+    elif tree is None:
+        if same_name or has_split:
+            problem = "same name or split: pass the DesignFlow tree CSV to prove it belongs to a different parent"
+    else:
+        parent, problem = find_parent(row, codes, tree, rows)
+        if parent and homes and norm(parent) not in {norm(h) for h in homes}:
+            exists = False  # the code belongs to another parent, whatever its name
+        if parent and not exists:
+            problem, replaces = reuse_problem(row, parent, same_name, tree, rows)
+    if problem:
+        flag("BLOCK", problem)
+    for r in rows:
+        if r is not row and r["action"].strip().lower() == "add" and row_key(r) == (div, t, cat):
+            if code and r["code"].strip() == code:
+                flag("BLOCK", f"code {code} is asked for twice in this list")
+            elif parent and norm(r.get("parent")) == norm(row["parent"]) and norm(r.get("name")) == norm(name):
+                flag("BLOCK", f"this list asks for the same name under the same parent twice ({code} and {r['code'].strip()})")
+    if exact:
+        flag("DONE" if exists and not problem else "BLOCK",
+             f"{div} MG{t} {code} already exists in '{cat}' as '{exact[0]['name']}' (active {exact[0]['active']})"
+             + (f" under {', '.join(homes)}" if homes else ""))
+    split, keeper = read_split(row)
+    for shared in replaces:
+        if shared == split:
+            flag("SPLIT", f"declared: code {split} is linked to more than one parent. It stays with '{keeper}', and "
+                 f"{code or 'this new value'} replaces it under '{parent}'. Confirm this decision on the work issue")
+        else:
+            flag("INFO", f"replaces the shared code {shared}, whose main parent is another one")
+    for c in same_name:
+        verdict = ("use it, don't add a duplicate" if t not in ("02", "03") else "see the BLOCK" if problem
+                   else "allowed, it is not this parent's own value")
+        flag("INFO" if t in ("02", "03") else "BLOCK",
+             f"same name already exists as code {c['code']} (category '{c['cat'] or 'blank'}', active {c['active']}): {verdict}")
+    for c in same_div_type:
+        if c["code"] == code and c["cat"] != cat:
+            flag("INFO", f"{code} also means '{c['name']}' in category '{c['cat'] or 'blank'}' (allowed: codes are scoped by category)")
+
+
+def item_category(item, cur, codes, rows):
+    """(the category of the item's MG01, that MG01). An MG01 change for the item in the same list counts."""
+    mg01 = (cur.get("merchGroup01") or "").strip()
+    for r in rows:
+        if r["action"].strip().lower() == "item" and row_key(r)[1] == "01" and (r.get("item") or "").strip() == item:
+            mg01 = r["code"].strip()
+    found = [c["cat"] for c in codes if c["div"] == cur.get("divisionCode") and c["type"] == "01" and c["code"] == mg01]
+    return (found[0] if found else None), mg01
 
 
 def load_tree(path):
@@ -133,7 +240,8 @@ def load_codes(types):
     return rows
 
 
-def check(row, codes, tree=None):
+def check(row, codes, tree=None, rows=()):
+    """The findings on one row. rows is the whole list: a row can depend on a parent or an MG01 change in it."""
     a = row["action"].strip().lower()
     div, t, cat = row["division"].strip(), row["mg_type"].strip().zfill(2), row.get("category", "").strip()
     code, name = row["code"].strip(), row.get("name", "").strip()
@@ -144,6 +252,8 @@ def check(row, codes, tree=None):
     def flag(level, msg):
         out.append((level, msg))
 
+    if a != "add" and (row.get("split") or "").strip():
+        flag("BLOCK", "the split column is only for MG02 and MG03 adds")
     if a == "item":
         item = row["item"].strip()
         found = [x for x in get("items", {"itemNo": item, "companyCode": COMPANY, "size": 50}) if (x.get("itemNo") or "").strip() == item]
@@ -155,30 +265,20 @@ def check(row, codes, tree=None):
         flag("INFO", f"item now: division {cur.get('divisionCode')} active {cur.get('active')} MG01 {cur.get('merchGroup01')} MG02 {cur.get('merchGroup02')} MG03 {cur.get('merchGroup03')} {field}={cur.get(field)}")
         if (cur.get(field) or "").strip() == code:
             flag("DONE", f"{field} is already {code}: drop this row")
-        target = [c for c in codes if c["div"] == cur.get("divisionCode") and c["type"] == t and c["code"] == code]
-        if not [c for c in target if c["active"] == "Y"]:
+        target = [c for c in codes if c["div"] == cur.get("divisionCode") and c["type"] == t and c["code"] == code and c["active"] == "Y"]
+        item_cat, mg01 = item_category(item, cur, codes, rows)
+        if not target:
             flag("BLOCK", f"{code} is not an active MG{t} code in {cur.get('divisionCode')}")
+        elif t != "01" and not any(c["cat"] in ("", item_cat) for c in target):
+            flag("BLOCK", f"MG{t} {code} exists only as " + ", ".join(f"'{c['name']}' in {c['cat']}" for c in target)
+                 + (f", and this item is {item_cat} (MG01 {mg01})" if item_cat else
+                    f", and MG01 '{mg01}' is not a ColdLion code, so the item has no category: correct its MG01 first"))
+        if t != "01" and cat and item_cat and cat != item_cat:
+            flag("WARN", f"the row says category '{cat}', but the item is {item_cat} (MG01 {mg01})")
         return out
 
     if a == "add":
-        if t == "03" and not has_parent(row.get("parent")):
-            flag("BLOCK", "no parent: fill the parent column with the full 'MG01 > MG02' this MG03 is requested for")
-        if exact:
-            e = exact[0]
-            flag("DONE" if norm(e["name"]) == norm(name) and e["active"] == "Y" else "BLOCK",
-                 f"{div} MG{t} {code} already exists in '{cat}' as '{e['name']}' (active {e['active']})")
-        same_name = [c for c in same_div_type if norm(c["name"]) == norm(name) and c["code"] != code]
-        reuse = t == "03" and same_name and has_parent(row.get("parent"))
-        problem, replaces = reuse_problem(row, same_name, tree) if reuse else ("use it, don't add a duplicate", [])
-        for shared in replaces:
-            flag("INFO", f"replaces the shared code {shared}, whose main parent is another MG02")
-        for c in same_name:
-            flag("BLOCK" if problem else "INFO",
-                 f"same name already exists as code {c['code']} (category '{c['cat'] or 'blank'}', active {c['active']}): "
-                 + (problem or "allowed, it belongs to a different parent"))
-        other_cat = [c for c in same_div_type if c["code"] == code and c["cat"] != cat]
-        for c in other_cat:
-            flag("INFO", f"{code} also means '{c['name']}' in category '{c['cat'] or 'blank'}' (allowed: codes are scoped by category)")
+        check_add(row, codes, tree, rows, same_div_type, exact, flag)
     elif a in ("on", "off"):
         if not exact:
             flag("BLOCK", f"no {div} MG{t} {code} row in category '{cat}' exists")
@@ -222,14 +322,14 @@ def main():
     rows = list(csv.DictReader(open(sys.argv[1], encoding="utf-8-sig")))
     tree = load_tree(sys.argv[2]) if len(sys.argv) == 3 else None
     try:
-        codes = load_codes({r["mg_type"].strip().zfill(2) for r in rows})
+        codes = load_codes({"01"} | {r["mg_type"].strip().zfill(2) for r in rows})  # MG01 gives the category
     except Exception as e:  # noqa: BLE001
         print(f"could not read ColdLion: {type(e).__name__}")
         sys.exit(2)
     blocked = False
     for i, r in enumerate(rows, 1):
         label = f"{i}. {r['action']} {r['division']} MG{r['mg_type']} {r.get('category','')} {r['code']} {r.get('name','')} {r.get('item','')}".strip()
-        res = check(r, codes, tree)
+        res = check(r, codes, tree, rows)
         verdict = "BLOCK" if any(l == "BLOCK" for l, _ in res) else "DONE" if any(l == "DONE" for l, _ in res) else "OK"
         blocked |= verdict == "BLOCK"
         print(f"[{verdict}] {label}")
