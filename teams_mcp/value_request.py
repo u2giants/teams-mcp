@@ -34,8 +34,15 @@ CATEGORIES = {
 }
 MADE = {"CW001": {"Wall", "Tabletop", "Clock"}, "SP001": {"Storage", "Workspace", "Floor", "Garden"},
         "EH001": set(CATEGORIES)}
+# Codes linked to two parents whose split is decided on a work issue: (division, type, category, name) -> which parent
+# keeps the code. Only the other parent may get a new value. The live links are proved on every request. A message
+# cannot declare a split: add one here, with its record. DesignFlow's list has no item counts for MG02 (ai-devops#4322).
+SPLITS = {
+    # popcre/designflow-data-syncing#118, comment 8261007386, December 31, 2026: working choice, not an owner ruling.
+    ("SP001", "02", "Storage", "chest"): "C1 stays with N Soft storage",
+}
 LINE = re.compile(r"(?:- |\d{1,2}\. )?Please request (?P<name>[A-Za-z0-9][\w /&'\"+.-]{0,39}?) as a new MG(?P<mg_type>0[23])"
-                  rf" under (?P<parent>[^()>]{{3,60}}(?: > [^()>]{{3,60}})?) \((?P<division>{'|'.join(MADE)}),"
+                  rf" under (?P<parent>[^()>]{{3,60}}(?: > [^()>]{{3,60}}(?:\([^()>]{{1,30}}\))?)?) \((?P<division>{'|'.join(MADE)}),"
                   rf" (?P<category>{'|'.join(CATEGORIES)})\)\.")
 # Any of these outside the request lines could be a request that nothing here has checked.
 OTHER = re.compile(r"(?i)[|<>]|\b(?:CW001|SP001|EH001|EP001|MG[\s-]*\w*\d|coldlion"
@@ -127,6 +134,9 @@ def value_stops(row: dict, live: list[dict], places: list[dict]) -> tuple[list[s
                 stops.append(f"code {node['code']} has this name and no full parent in DesignFlow: place that one first")
     if not any(code["div"] == division and code["type"] == kind for code in live):
         stops.append(f"ColdLion gave no MG{kind} for {division}, so nothing can be compared")
+    split = SPLITS.get((division, kind, category, mg.norm(row["name"])), "")
+    if split and mg.norm(split.split(" stays with ")[1]) != mg.norm(row["parent"]):
+        row = {**row, "split": split}
     for level, said in mg.check(row, live, places):
         (stops if level in {"BLOCK", "DONE"} else notes).append(said)
     return stops, notes

@@ -68,6 +68,8 @@ approval. `dry_run=true` checks and sends nothing. Form and rules: `teams_mcp/va
 Without either setting every value request is refused; ordinary messages do not depend on them.
 `teams_mcp/mg_precheck.py` is an exact copy of popcre/ai-devops `skills/shared/coldlion-mg-changes/mg_precheck.py`:
 change it there, then copy it here.
+A code linked to two parents gets a second value only when its split is recorded in `SPLITS` in
+`value_request.py`, with the work-issue comment that decides it. A message cannot declare a split.
 It stops mistakes, not deliberate tampering: every session shares this server's token and the GitHub sign-in.
 
 ## Backup listener

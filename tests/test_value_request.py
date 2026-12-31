@@ -186,3 +186,30 @@ def test_the_mg02_values_are_always_read(monkeypatch):
     monkeypatch.setattr(value_request, "codes", lambda types: sorted(types))
     monkeypatch.setattr(value_request, "tree", lambda: TREE)
     assert value_request.facts({"03"}) == (["02", "03"], TREE)
+
+
+def test_a_parent_may_have_brackets_in_its_name(conn):
+    conn.facts = lambda types: ([*CODES, live("B2", "Bin (shelftop)", "02")], [*TREE, node("02", "B2", "Bin (shelftop)", "J Object")])
+    line = LINE.replace("F4 Figural", "B2 Bin (shelftop)")
+    for wrong in ("B2 Bin (tall)", "B2 Bin (shelftop) or F4 Figural", "B2 Bin (shelftop) (large)", "B2 Bin ()", "B2 Bin (shelftop"):
+        assert refused(conn, text=line.replace("B2 Bin (shelftop)", wrong))
+    assert ask(conn, text=line)["sent"]
+
+
+def test_only_a_recorded_split_allows_a_second_value_for_a_shared_mg02(conn):
+    line = "Please request Chest as a new MG02 under {} ({}, Storage)."
+
+    def shared(division, *parents):
+        code = {**live("C1", "Chest", "02"), "div": division, "cat": "Storage"}
+        tree = [node("02", "C1", "Chest", parent, division, "Storage", "0") for parent in parents]
+        conn.facts = lambda types: ([code], [*tree, node("02", "B1", "Bin", "N Soft storage", division, "Storage"),
+                                             node("02", "B2", "Box", "P Hard storage", division, "Storage")])
+
+    shared("SP001", "N Soft storage", "P Hard storage")
+    assert "own value" in refused(conn, text=line.format("N Soft storage", "SP001"))
+    shared("SP001", "P Hard storage")  # the code is no longer linked to the parent that keeps it
+    assert "not linked to another parent" in refused(conn, text=line.format("P Hard storage", "SP001"))
+    shared("EH001", "N Soft storage", "P Hard storage")  # no split recorded there
+    assert "own value" in refused(conn, text=line.format("P Hard storage", "EH001"))
+    shared("SP001", "N Soft storage", "P Hard storage")
+    assert ask(conn, text=line.format("P Hard storage", "SP001"))["sent"]
