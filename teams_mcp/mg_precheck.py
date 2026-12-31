@@ -12,7 +12,7 @@ Input: a CSV with columns
   name        the code's name (add/rename: the new name; on/off: optional)
   item        item number (item rows only)
   parent      the full parent the code is requested for: 'MG01' on an MG02 add, 'MG01 > MG02' on an MG03 add,
-              each as 'code name' (required on both)
+              each as 'code name' (required on both). Optional on on/rename rows: the tree gives the parent
   split       optional, MG02 and MG03 adds only: 'CODE stays with PARENT', e.g. 'C1 stays with N Soft storage'.
               Says that CODE is linked to two parents and is being split: it stays with PARENT, and this new
               value replaces it under this row's own parent. The checker proves both links in the tree and
@@ -32,6 +32,8 @@ With it, a new MG02 may reuse a name only under a different MG01, and a new MG03
 MG01 > MG02, of the same division (the code is the value, the name is a label: owner rulings 2026-12-30 and
 2026-12-31). A same-name value that the parent only borrows does not count: its code also sits under another
 parent that has more items, all statuses ("items" column), or the split column says that it stays there.
+Switching on and renaming an MG02 or MG03 follow the same rule, under every parent the code has in the tree.
+When a same-name value exists and a parent is unknown, the row blocks.
 
 An item row is checked in the category of the item's MG01, or of the new MG01 when the same list changes it.
 
@@ -99,11 +101,11 @@ def names(text, code, name):
 
 def is_borrowed(child, here):
     """True when the code also sits under another parent with more items: that one is its main parent."""
-    def items(t):
-        return int(t.get("items") or 0)
-
-    return any(items(t) > items(child) for t in here if t["mg_type"] == child["mg_type"] and t["code"] == child["code"]
-               and t["category"] == child["category"] and norm(t["parent"]) != norm(child["parent"]))
+    items = {}  # per parent: the tree holds a few links twice, with the items divided over both rows
+    for t in here:
+        if (t["mg_type"], t["code"], t["category"]) == (child["mg_type"], child["code"], child["category"]):
+            items[norm(t["parent"])] = items.get(norm(t["parent"]), 0) + int(t.get("items") or 0)
+    return max(items.values()) > items[norm(child["parent"])]
 
 
 def find_parent(row, codes, tree, rows):
@@ -213,6 +215,51 @@ def check_add(row, codes, tree, rows, same_div_type, exact, flag):
             flag("INFO", f"{code} also means '{c['name']}' in category '{c['cat'] or 'blank'}' (allowed: codes are scoped by category)")
 
 
+def check_same_name(row, codes, tree, rows, same_name, flag):
+    """An MG02 or MG03 being switched on or renamed may share its name only with values of other parents."""
+    div, t, cat = row_key(row)
+    code = row["code"].strip()
+
+    def links(c, category):
+        return [n for n in tree if (n["division"], n["mg_type"], n["category"], n["code"]) == (div, t, category, c)
+                and has_parent(n["parent"], t)]
+
+    listed = ", ".join(sorted(c["code"] for c in same_name))
+    if tree is None:
+        flag("BLOCK", f"same name as {listed}: pass the DesignFlow tree CSV to prove they belong to different parents")
+        return
+    parents = [n["parent"] for n in links(code, cat)]
+    if (row.get("parent") or "").strip():
+        if not has_parent(row["parent"], t):
+            named, problem = None, f"parent '{row['parent'].strip()}' is not a full {'MG01 > MG02' if t == '03' else 'MG01'}"
+        else:
+            named, problem = find_parent(row, codes, tree, rows)
+        if named and parents and norm(named) not in {norm(p) for p in parents}:
+            problem = f"the row names parent '{named}', but {code} is under {', '.join(parents)}"
+        if problem:
+            flag("BLOCK", f"same name as {listed}, and the parent cannot be established: {problem}")
+            return
+        parents = parents or [named]
+    if not parents:
+        flag("BLOCK", f"same name as {listed}, and the parent cannot be established: {code} has no full parent "
+             "in DesignFlow. Fill the parent column")
+        return
+    here = [n for n in tree if n["division"] == div and n["mg_type"] == t]
+    for c in same_name:
+        label = f"code {c['code']} '{c['name']}' (category '{c['cat'] or 'blank'}', active {c['active']})"
+        theirs = links(c["code"], c["cat"])
+        shared = [n for n in theirs if norm(n["parent"]) in {norm(p) for p in parents}]
+        own = [n["parent"] for n in shared if not is_borrowed(n, here)]
+        if not theirs:
+            flag("BLOCK", f"same name as {label}, whose own parent cannot be established: it has no full parent in DesignFlow")
+        elif own:
+            flag("BLOCK", f"duplicate under the same parent '{own[0]}': {label}. Move items to one of them instead")
+        elif shared:
+            flag("INFO", f"same name as {label}: allowed, '{shared[0]['parent']}' only borrows it from its main parent")
+        else:
+            flag("INFO", f"same name as {label}: allowed, it is under another parent ({', '.join(n['parent'] for n in theirs)})")
+
+
 def item_category(item, cur, codes, rows):
     """(the category of the item's MG01, that MG01). An MG01 change for the item in the same list counts."""
     mg01 = (cur.get("merchGroup01") or "").strip()
@@ -287,7 +334,13 @@ def check(row, codes, tree=None, rows=()):
             want = "Y" if a == "on" else "N"
             if e["active"] == want:
                 flag("DONE", f"already Active = {want}")
-            if a == "on":
+            if a == "on" and t in ("02", "03"):
+                same_name = [c for c in same_div_type if c["code"] != code and c["active"] == "Y" and c["cat"] in (cat, "")
+                             and norm(c["name"]) == norm(e["name"])]
+                if same_name:
+                    check_same_name(row, codes, tree, rows, same_name, flag)
+                name = name or e["name"]
+            elif a == "on":
                 for c in same_div_type:
                     if c["code"] != code and c["active"] == "Y" and c["cat"] == cat and norm(c["name"]) == norm(e["name"]):
                         flag("BLOCK", f"active duplicate {c['code']} '{c['name']}' exists: move items there instead of switching {code} on")
@@ -299,8 +352,13 @@ def check(row, codes, tree=None, rows=()):
             flag("BLOCK", f"no {div} MG{t} {code} row in category '{cat}' exists")
         elif norm(exact[0]["name"]) == norm(name):
             flag("DONE", "already has that name")
-        for c in same_div_type:
-            if c["code"] != code and c["cat"] == cat and norm(c["name"]) == norm(name):
+        same_name = [c for c in same_div_type if c["code"] != code and norm(c["name"]) == norm(name)
+                     and (c["cat"] == cat or c["cat"] == "" and t in ("02", "03"))]
+        if same_name and t in ("02", "03"):
+            if exact:
+                check_same_name(row, codes, tree, rows, same_name, flag)
+        else:
+            for c in same_name:
                 flag("BLOCK", f"code {c['code']} already has the name '{name}' in '{cat}'")
     else:
         flag("BLOCK", f"unknown action '{a}'")
