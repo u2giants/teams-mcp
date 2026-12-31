@@ -167,3 +167,22 @@ def test_only_the_asked_types_are_read(conn):
     conn.facts = lambda types: seen.append(types) or (CODES, TREE)
     ask(conn, dry_run=True)
     assert seen == [{"03"}] and value_request.read(TEXT)[0][0]["name"] == "Cork"
+
+
+def test_a_parent_that_coldlion_has_switched_off_is_refused(conn):
+    for codes in ([live("G1", "Glass"), live("F4", "Figural", "02", "N")], [live("G1", "Glass")]):
+        conn.facts = lambda types, codes=codes: (codes, TREE)
+        assert "not switched on" in refused(conn)
+
+
+def test_a_value_with_this_name_and_no_full_parent_is_placed_first(conn):
+    conn.facts = lambda types: ([*CODES, live("K9", "Cork")], [*TREE, node("03", "K9", "Cork", "K1 ")])
+    assert "place that one first" in refused(conn)
+    conn.facts = lambda types: ([*CODES, live("K9", "Cork")], TREE)
+    assert "has no parent in DesignFlow yet" in refused(conn)
+
+
+def test_the_mg02_values_are_always_read(monkeypatch):
+    monkeypatch.setattr(value_request, "codes", lambda types: sorted(types))
+    monkeypatch.setattr(value_request, "tree", lambda: TREE)
+    assert value_request.facts({"03"}) == (["02", "03"], TREE)

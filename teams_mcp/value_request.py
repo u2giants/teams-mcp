@@ -62,7 +62,7 @@ def codes(types: set[str]) -> list[dict]:
 
 
 def facts(types: set[str]) -> tuple[list[dict], list[dict]]:
-    return codes(types), tree()
+    return codes(types | {"02"}), tree()  # MG02 always: a parent must be switched on
 
 
 def read(text: str) -> tuple[list[dict], str]:
@@ -118,6 +118,13 @@ def value_stops(row: dict, live: list[dict], places: list[dict]) -> tuple[list[s
                  and mg.norm(f"{node['code']} {node['name']}") == mg.norm(parent[1])]
         if len(homes) != 1:
             stops.append(f"DesignFlow does not have exactly one MG02 '{parent[1]}' there")
+        elif [code["active"] for code in live if (code["div"], code["type"], code["cat"], code["code"])
+              == (division, "02", category, homes[0]["code"])] != ["Y"]:
+            stops.append(f"MG02 '{parent[1]}' is not switched on in ColdLion")
+        for node in places:
+            if (node["division"], node["category"], node["mg_type"]) == (division, category, "03") and " > " not in node["parent"] \
+                    and mg.norm(node["name"]) == mg.norm(row["name"]):
+                stops.append(f"code {node['code']} has this name and no full parent in DesignFlow: place that one first")
     if not any(code["div"] == division and code["type"] == kind for code in live):
         stops.append(f"ColdLion gave no MG{kind} for {division}, so nothing can be compared")
     for level, said in mg.check(row, live, places):
