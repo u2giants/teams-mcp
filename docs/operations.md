@@ -53,6 +53,23 @@ A question sent to a group chat with only `chat_id` has no single recipient: a r
 only when the person uses Teams reply/quote on it or types its tag. Nothing is guessed.
 Plain `https://` addresses in a message are sent as clickable links; everything else is escaped.
 
+## Requests for new merchandise values
+
+`send_value_request` is the only way to ask Carlos to request a new MG02 or MG03 value (owner decision
+2026-12-31, Q244: an automatic checker, not a person, releases these messages). The server reads live ColdLion
+and DesignFlow's parents itself, then sends exactly the text it was given or refuses it and says why. It stores no
+approval. `dry_run=true` checks and sends nothing. Form and rules: `teams_mcp/value_request.py`.
+
+| Setting (Coolify env) | Value |
+|---|---|
+| `COLDLION_API_KEY` | 1Password "Coldlion ERP API key x5.coldlion.com", field `credential` (the key DesignFlow's nightly copy uses) |
+| `VALUE_TREE_DSN` | sign-in of `merch_value_reader`, which can run `api.merch_value_tree()` and nothing else (popcre/shared-db#8788) |
+
+Without either setting every value request is refused; ordinary messages do not depend on them.
+`teams_mcp/mg_precheck.py` is an exact copy of popcre/ai-devops `skills/shared/coldlion-mg-changes/mg_precheck.py`:
+change it there, then copy it here.
+It stops mistakes, not deliberate tampering: every session shares this server's token and the GitHub sign-in.
+
 ## Backup listener
 
 | Thing | Value |

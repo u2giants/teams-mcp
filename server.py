@@ -33,6 +33,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
+from teams_mcp import value_request
 from teams_mcp.graph import GraphClient, NotSignedIn
 from teams_mcp.images import add_message_images
 from teams_mcp.routing import Ask, Incoming, route, text_from_html
@@ -49,6 +50,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 ALBERT_USER_ID = "6930f20e-6e91-43a3-909a-1fe21e03d4ce"
 POLL_SECONDS = 15
 MAX_WAIT = 50
+FACT_SECONDS = 90  # longest read of ColdLion and DesignFlow for one value request
 STALE_SECONDS = 120  # no good Teams read for this long = not listening
 
 
@@ -155,6 +157,8 @@ class Connector:
         self.graph = graph or GraphClient(cfg.tenant_id, cfg.client_id,
                                           os.path.join(cfg.data_dir, "msal_cache.json"), cfg.allowed_upn)
         self.last_poll: dict = {}
+        self.facts = value_request.facts
+        self._value_request = asyncio.Lock()
         self._last_good_poll: float | None = None
 
     # ---- polling and routing ------------------------------------------------
@@ -247,6 +251,30 @@ class Connector:
         self.store.record_message(to_incoming(sent, chat_id), "Claude", RouteResult("own"))
         return {"ref": ref, "chat_id": chat_id, "expect_reply": True, "wait_key": key,
                 "wake_command": self.wake_command(ref, key)}
+
+    async def send_value_request(self, text: str, asker: str, chat_id: str, dry_run: bool = False) -> dict:
+        """Check a request for new merchandise values and, only when nothing stops it, send that same text."""
+        async with self._value_request:  # one at a time, so a repeated call sees the first one's ask
+            chat = next((c for c in await self.graph.list_chats(50) if c["id"] == chat_id), None)
+            stops, notes = value_request.form_stops(text, chat), []
+            if not stops:
+                rows, _ = value_request.read(text)
+                for ask in self.store.list_asks(limit=500):
+                    if ask["status"] == "open" and any(
+                            row in rows for row in value_request.read(ask["text"])[0]):
+                        stops.append(f"one of these values is already asked for in {ask['ref']}")
+                try:
+                    live, places = await asyncio.wait_for(
+                        asyncio.to_thread(self.facts, {row["mg_type"] for row in rows}), FACT_SECONDS)
+                    wrong, notes = value_request.problems(rows, live, places)
+                    stops += wrong
+                except Exception as error:  # nothing unread may pass, and no address or key is shown
+                    log.warning("value request facts failed: %s", type(error).__name__)
+                    stops.append(f"ColdLion or DesignFlow could not be read ({type(error).__name__}), so nothing was checked")
+            log.info("value request chat=%s stops=%d dry_run=%s", chat_id[-8:], len(stops), dry_run)
+            if stops or dry_run:
+                return {"sent": False, "clean": not stops, "stops": stops, "notes": notes}
+            return {"sent": True, "clean": True, "stops": [], "notes": notes, **await self.send(text, asker, chat_id=chat_id)}
 
     async def create_group(self, user_ids: list[str], topic: str) -> dict:
         topic = topic.strip()
@@ -350,6 +378,18 @@ def build_mcp(conn: Connector) -> FastMCP:
         result has ref, wait_key and wake_command (run it in the background to be woken by the reply).
         expect_reply=false: notification only; no ask, no tag, no ref, so a later reply is never routed to it."""
         return await conn.send(text, asker, user_id, chat_id, expect_reply)
+
+    @mcp.tool
+    async def send_value_request(text: str, asker: str, chat_id: str, dry_run: bool = False) -> dict:
+        """The only way to ask Carlos to request new MG02 or MG03 values. Hand in the whole message; this server
+        checks it against live ColdLion, DesignFlow's parents and POP's rules, then sends exactly that text or
+        refuses it and says why. chat_id: the shared group "Carlos+Claude+Albert".
+        Write each value on a line of its own, exactly like this, with the codes and names DesignFlow shows:
+        Please request Cork as a new MG03 under J Object > F4 Figural (EH001, Tabletop).
+        (MG02: "... as a new MG02 under J Object (EH001, Tabletop).") The other lines may only explain why.
+        dry_run=true checks and sends nothing. When sent, the result has ref and wake_command, as send_message does.
+        If it is refused, correct the facts or stop; never send the request another way."""
+        return await conn.send_value_request(text, asker, chat_id, dry_run)
 
     @mcp.tool
     async def close_ask(ref: str) -> dict:
